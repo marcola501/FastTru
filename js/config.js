@@ -6,8 +6,10 @@
  */
 
 const DEFAULT_PUBLIC_CONFIG = Object.freeze({
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://gsojxucaqqmvacffjvvd.supabase.co',
+  // Public legacy anon key (JWT). Safe for front-end; protected by RLS.
+  supabaseAnonKey:
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb2p4dWNhcXFtdmFjZmZqdnZkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MjY5MjYsImV4cCI6MjExMjUwMjkyNn0.hicVmNZzfgkGzNGv2zQTp267V9zNSLL-aNIel8xD35M',
   storageBucket: 'shop-logos',
 });
 
