@@ -1,5 +1,6 @@
 /**
- * Role-Based Access Control (RBAC) enforcement for Owner vs. Public Client (RNF02).
+ * Role-Based Access Control (RBAC) + Subscription Gating enforcement
+ * for Authenticated Owner vs. Public Read-Only Client (RNF02 / RF13 / RNF07).
  */
 
 export const ROLES = Object.freeze({
@@ -15,6 +16,7 @@ export const ACTIONS = Object.freeze({
   CALL_CUSTOMER: 'callCustomer',
   COMPLETE_CUSTOMER: 'completeCustomer',
   REMOVE_CUSTOMER: 'removeCustomer',
+  MANAGE_BILLING: 'manageBilling',
   JOIN_QUEUE: 'joinQueue',
 });
 
@@ -26,10 +28,19 @@ const OWNER_ONLY_ACTIONS = new Set([
   ACTIONS.CALL_CUSTOMER,
   ACTIONS.COMPLETE_CUSTOMER,
   ACTIONS.REMOVE_CUSTOMER,
+  ACTIONS.MANAGE_BILLING,
 ]);
 
 export function canPerform(role, action, context = {}) {
+  const subscriptionAllowed = context.subscriptionActive !== false;
+
   if (role === ROLES.OWNER) {
+    if (action === ACTIONS.MANAGE_BILLING) {
+      return true;
+    }
+    if (!subscriptionAllowed) {
+      return false;
+    }
     if (action === ACTIONS.JOIN_QUEUE) {
       return context.isOpen !== false;
     }
@@ -38,7 +49,7 @@ export function canPerform(role, action, context = {}) {
 
   if (role === ROLES.CLIENT) {
     if (action === ACTIONS.JOIN_QUEUE) {
-      return context.isOpen === true;
+      return subscriptionAllowed && context.isOpen === true;
     }
     return false;
   }
@@ -48,9 +59,19 @@ export function canPerform(role, action, context = {}) {
 
 export function assertPermission(role, action, context = {}) {
   if (!canPerform(role, action, context)) {
+    if (context.subscriptionActive === false && action !== ACTIONS.MANAGE_BILLING) {
+      if (role === ROLES.OWNER) {
+        throw new Error(
+          'Assinatura inativa ou cancelada. Ative seu plano na seção Assinatura para liberar o painel.'
+        );
+      }
+      throw new Error('Esta barbearia está com a fila online temporariamente indisponível.');
+    }
+
     if (action === ACTIONS.JOIN_QUEUE && context.isOpen === false) {
       throw new Error('A fila está fechada no momento e não aceita novas entradas.');
     }
-    throw new Error('Ação administrativa bloqueada no modo Página do Cliente (somente leitura).');
+
+    throw new Error('Ação administrativa restrita ao proprietário autenticado da barbearia.');
   }
 }

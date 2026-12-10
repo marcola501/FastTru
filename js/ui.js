@@ -1,3 +1,4 @@
+import { getSubscriptionDisplay, isSubscriptionActive } from './billing.js';
 import {
   ACCENT_PALETTE,
   DEFAULT_AVATAR_SVG_DATA_URL,
@@ -5,13 +6,13 @@ import {
   PRODUCT_CATEGORIES,
   SERVICE_CATEGORIES,
 } from './constants.js';
+import { renderLucideIcons } from './icons.js';
 import {
   formatClock,
   formatCurrencyBRL,
   formatWaitLabel,
   previewNewEntry,
 } from './queueAlgorithm.js';
-import { renderLucideIcons } from './icons.js';
 import { ROLES } from './rbac.js';
 
 export function escapeHtml(str) {
@@ -79,20 +80,317 @@ export function showToast(message, type = 'info') {
   }, 3400);
 }
 
-export function renderRoleSwitch(role) {
-  const ownerBtn = document.getElementById('btn-role-owner');
-  const clientBtn = document.getElementById('btn-role-client');
-  if (!ownerBtn || !clientBtn) return;
+export function renderEnvBanner({ isSandbox = false }) {
+  const banner = document.getElementById('env-status-banner');
+  if (!banner) return;
+
+  if (!isSandbox) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+      <div class="flex items-center gap-2">
+        <i data-lucide="info" class="h-4 w-4 shrink-0 text-amber-400"></i>
+        <span>
+          <strong>Modo Sandbox Local:</strong> emulando Supabase Auth, Postgres (RLS), Storage, Realtime e Stripe Test Mode. Configure <code>js/config.js</code> para conectar ao Supabase em nuvem.
+        </span>
+      </div>
+    </div>
+  `;
+  refreshIcons();
+}
+
+export function renderRealtimeStatus(status) {
+  const pill = document.getElementById('realtime-status-pill');
+  if (!pill) return;
+
+  if (status === 'SUBSCRIBED') {
+    pill.classList.remove('hidden');
+    pill.classList.add('inline-flex');
+  } else {
+    pill.classList.add('hidden');
+    pill.classList.remove('inline-flex');
+  }
+}
+
+export function renderAppStateScreen({ mode = null, slug = '' } = {}) {
+  const screenEl = document.getElementById('app-state-screen');
+  const shellEl = document.getElementById('app-main-shell');
+  if (!screenEl || !shellEl) return;
+
+  if (!mode) {
+    screenEl.classList.add('hidden');
+    screenEl.innerHTML = '';
+    shellEl.classList.remove('hidden');
+    return;
+  }
+
+  shellEl.classList.add('hidden');
+  screenEl.classList.remove('hidden');
+
+  if (mode === 'loading') {
+    screenEl.innerHTML = `
+      <div class="rounded-2xl border border-white/10 bg-[#14161b] p-8 text-center">
+        <p class="text-sm font-medium text-zinc-300">Carregando dados da barbearia...</p>
+      </div>
+    `;
+    return;
+  }
+
+  if (mode === 'unconfigured') {
+    screenEl.innerHTML = `
+      <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-6 sm:p-8">
+        <div class="flex items-center gap-3">
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-brand/15 text-brand">
+            <i data-lucide="shield-check" class="h-5 w-5"></i>
+          </div>
+          <div>
+            <h1 class="font-display text-xl font-bold text-white sm:text-2xl">
+              Conecte o Supabase ao BarberQueue
+            </h1>
+            <p class="text-xs text-zinc-400">
+              Preencha <code>supabaseUrl</code> e <code>supabaseAnonKey</code> em <code>js/config.js</code> para operar em produção.
+            </p>
+          </div>
+        </div>
+
+        <p class="text-xs leading-relaxed text-zinc-300">
+          Apenas a URL pública e a chave anônima pública devem ser usadas no front-end (chaves privadas do banco e do Stripe ficam restritas aos Secrets das Edge Functions). Para validar agora mesmo os fluxos de login/cadastro do dono, RLS, Realtime, upload de ícone e assinatura Stripe em ambiente local, inicie o modo Sandbox abaixo.
+        </p>
+
+        <div class="flex flex-wrap items-center gap-3 pt-2">
+          <button
+            id="btn-activate-sandbox"
+            type="button"
+            class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+          >
+            <i data-lucide="play" class="h-4 w-4"></i>
+            <span>Testar em Modo Sandbox Local</span>
+          </button>
+        </div>
+      </div>
+    `;
+    refreshIcons();
+    return;
+  }
+
+  if (mode === 'not_found') {
+    screenEl.innerHTML = `
+      <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-6 text-center sm:p-8">
+        <h1 class="font-display text-xl font-bold text-white sm:text-2xl">
+          Barbearia não encontrada
+        </h1>
+        <p class="mx-auto max-w-xl text-xs leading-relaxed text-zinc-400">
+          ${
+            slug
+              ? `Não encontramos nenhuma barbearia com o identificador "${escapeHtml(slug)}".`
+              : 'Nenhuma barbearia cadastrada ainda neste banco de dados.'
+          }
+        </p>
+        <div class="flex justify-center gap-2 pt-2">
+          <button
+            id="btn-empty-open-auth"
+            type="button"
+            class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+          >
+            <i data-lucide="log-in" class="h-4 w-4"></i>
+            <span>Entrar ou Criar Minha Barbearia</span>
+          </button>
+        </div>
+      </div>
+    `;
+    refreshIcons();
+  }
+}
+
+export function renderTopAuthControls({
+  role,
+  isAuthenticatedOwner = false,
+  sessionUser = null,
+  hasShop = false,
+}) {
+  const container = document.getElementById('top-auth-controls');
+  if (!container) return;
 
   const activeCls = 'bg-brand text-zinc-950 shadow-sm font-semibold';
   const inactiveCls = 'text-zinc-400 hover:text-white';
 
-  ownerBtn.className = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 ${
-    role === ROLES.OWNER ? activeCls : inactiveCls
-  }`;
-  clientBtn.className = `inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 ${
-    role === ROLES.CLIENT ? activeCls : inactiveCls
-  }`;
+  const shareBtnHtml = hasShop
+    ? `<button
+         id="btn-share-link"
+         type="button"
+         class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-brand/50 hover:text-white"
+       >
+         <i data-lucide="share-2" class="h-3.5 w-3.5 text-brand"></i>
+         <span class="hidden sm:inline">Link Público</span>
+       </button>`
+    : '';
+
+  if (isAuthenticatedOwner) {
+    container.innerHTML = `
+      <div
+        class="inline-flex rounded-xl border border-white/10 bg-[#14161b] p-1"
+        role="group"
+        aria-label="Alternar visão do proprietário"
+      >
+        <button
+          id="btn-role-owner"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 ${
+            role === ROLES.OWNER ? activeCls : inactiveCls
+          }"
+        >
+          <i data-lucide="shield-check" class="h-3.5 w-3.5"></i>
+          <span>Painel do Dono</span>
+        </button>
+        <button
+          id="btn-role-client"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 ${
+            role === ROLES.CLIENT ? activeCls : inactiveCls
+          }"
+        >
+          <i data-lucide="eye" class="h-3.5 w-3.5"></i>
+          <span>Página do Cliente</span>
+        </button>
+      </div>
+
+      ${shareBtnHtml}
+
+      <button
+        id="btn-owner-logout"
+        type="button"
+        title="${escapeHtml(sessionUser?.email || 'Sair da conta')}"
+        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300"
+      >
+        <i data-lucide="log-out" class="h-3.5 w-3.5"></i>
+        <span>Sair</span>
+      </button>
+    `;
+    refreshIcons();
+    return;
+  }
+
+  if (sessionUser) {
+    container.innerHTML = `
+      <span class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300">
+        <i data-lucide="eye" class="h-3.5 w-3.5 text-brand"></i>
+        <span>Página do Cliente</span>
+      </span>
+
+      <button
+        id="btn-go-my-shop"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+      >
+        <i data-lucide="shield-check" class="h-3.5 w-3.5"></i>
+        <span>Minha Barbearia</span>
+      </button>
+
+      ${shareBtnHtml}
+
+      <button
+        id="btn-owner-logout"
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300"
+      >
+        <i data-lucide="log-out" class="h-3.5 w-3.5"></i>
+        <span>Sair</span>
+      </button>
+    `;
+    refreshIcons();
+    return;
+  }
+
+  container.innerHTML = `
+    <span class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300">
+      <i data-lucide="eye" class="h-3.5 w-3.5 text-brand"></i>
+      <span>Página do Cliente</span>
+    </span>
+
+    ${shareBtnHtml}
+
+    <button
+      id="btn-open-auth-modal"
+      type="button"
+      class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-3 py-2 text-xs font-semibold text-brand transition hover:bg-brand/20"
+    >
+      <i data-lucide="log-in" class="h-3.5 w-3.5"></i>
+      <span>Área do Dono</span>
+    </button>
+  `;
+  refreshIcons();
+}
+
+export function renderSubscriptionGateBanner({ shop, role, billingBusy = false }) {
+  const banner = document.getElementById('subscription-gate-banner');
+  if (!banner) return;
+
+  const sub = getSubscriptionDisplay(shop);
+  if (role !== ROLES.OWNER || sub.active) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <div class="flex flex-col gap-4 rounded-2xl border border-rose-500/35 bg-[#231418] p-5 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-start gap-3">
+        <i data-lucide="credit-card" class="mt-0.5 h-5 w-5 shrink-0 text-rose-400"></i>
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="text-sm font-semibold text-white">Assinatura necessária para operar a barbearia</p>
+            <span class="rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-200">
+              ${escapeHtml(sub.statusLabel)}
+            </span>
+          </div>
+          <p class="mt-1 text-xs leading-relaxed text-rose-200/80">
+            Enquanto a assinatura estiver inativa ou cancelada, a fila pública e as edições administrativas ficam bloqueadas. Escolha um plano via Stripe Checkout para liberar imediatamente.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <button
+          type="button"
+          data-action="subscribe-monthly"
+          ${billingBusy ? 'disabled' : ''}
+          class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <i data-lucide="credit-card" class="h-3.5 w-3.5"></i>
+          <span>Assinar Mensal</span>
+        </button>
+        <button
+          type="button"
+          data-action="subscribe-yearly"
+          ${billingBusy ? 'disabled' : ''}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#14161b] px-3.5 py-2 text-xs font-semibold text-white transition hover:border-brand/50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <i data-lucide="sparkles" class="h-3.5 w-3.5 text-brand"></i>
+          <span>Assinar Anual</span>
+        </button>
+        ${
+          sub.hasStripeCustomer
+            ? `<button
+                 type="button"
+                 data-action="manage-billing"
+                 ${billingBusy ? 'disabled' : ''}
+                 class="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#1c1f27] px-3 py-2 text-xs font-medium text-zinc-200 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+               >
+                 <i data-lucide="external-link" class="h-3.5 w-3.5"></i>
+                 <span>Portal Stripe</span>
+               </button>`
+            : ''
+        }
+      </div>
+    </div>
+  `;
+  refreshIcons();
 }
 
 export function renderShopHeader({ shop, schedule, role }) {
@@ -102,22 +400,26 @@ export function renderShopHeader({ shop, schedule, role }) {
   const detailsEl = document.getElementById('shop-header-details');
   const kpisEl = document.getElementById('shop-header-kpis');
 
+  const subActive = isSubscriptionActive(shop);
+  const effectivelyOpen = Boolean(shop.isOpen && subActive);
+
   if (avatarImg) {
-    avatarImg.src = shop.avatarDataUrl || DEFAULT_AVATAR_SVG_DATA_URL;
+    avatarImg.src = shop.avatarDataUrl || shop.logoUrl || DEFAULT_AVATAR_SVG_DATA_URL;
     avatarImg.alt = `Ícone da barbearia ${shop.name}`;
   }
 
   if (statusDot) {
     statusDot.className = `absolute bottom-1 right-1 h-5 w-5 rounded-full border-[3px] border-[#14161b] shadow ${
-      shop.isOpen ? 'bg-emerald-500' : 'bg-rose-500'
+      effectivelyOpen ? 'bg-emerald-500' : 'bg-rose-500'
     }`;
-    statusDot.title = shop.isOpen ? 'Barbearia aberta' : 'Barbearia fechada';
+    statusDot.title = effectivelyOpen ? 'Barbearia aberta' : 'Barbearia fechada ou indisponível';
   }
 
   if (quickUploadBtn) {
     if (role === ROLES.OWNER) {
       quickUploadBtn.classList.remove('hidden');
       quickUploadBtn.classList.add('flex');
+      quickUploadBtn.disabled = !subActive;
     } else {
       quickUploadBtn.classList.add('hidden');
       quickUploadBtn.classList.remove('flex');
@@ -125,14 +427,14 @@ export function renderShopHeader({ shop, schedule, role }) {
   }
 
   if (detailsEl) {
-    const statusBadge = shop.isOpen
+    const statusBadge = effectivelyOpen
       ? `<span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
            <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
            Aberta
          </span>`
       : `<span class="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-xs font-semibold text-rose-300">
            <span class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
-           Fechada
+           ${subActive ? 'Fechada' : 'Indisponível'}
          </span>`;
 
     const barbersLabel =
@@ -190,10 +492,12 @@ export function renderShopHeader({ shop, schedule, role }) {
         ? '1 na cadeira agora'
         : `${schedule.inService.length} na cadeira agora`;
 
-    const waitMain = shop.isOpen
+    const waitMain = effectivelyOpen
       ? formatWaitLabel(schedule.nextClientWaitMin)
-      : 'Fila fechada';
-    const waitSub = shop.isOpen
+      : subActive
+      ? 'Fila fechada'
+      : 'Fila pausada';
+    const waitSub = effectivelyOpen
       ? `Previsão de início às ${formatClock(schedule.nextClientStartAt)}`
       : 'Novas entradas pausadas';
 
@@ -212,13 +516,13 @@ export function renderShopHeader({ shop, schedule, role }) {
       <div class="flex items-center justify-between rounded-xl border border-white/10 bg-[#1c1f27]/85 px-4 py-3.5">
         <div>
           <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">Espera p/ Novo Cliente</p>
-          <p class="mt-0.5 text-xl font-bold ${shop.isOpen ? 'text-brand' : 'text-rose-400'}">
+          <p class="mt-0.5 text-xl font-bold ${effectivelyOpen ? 'text-brand' : 'text-rose-400'}">
             ${escapeHtml(waitMain)}
           </p>
           <p class="mt-0.5 text-xs text-zinc-400">${escapeHtml(waitSub)}</p>
         </div>
         <div class="flex h-10 w-10 items-center justify-center rounded-xl ${
-          shop.isOpen ? 'bg-brand/15 text-brand' : 'bg-rose-500/15 text-rose-400'
+          effectivelyOpen ? 'bg-brand/15 text-brand' : 'bg-rose-500/15 text-rose-400'
         }">
           <i data-lucide="timer" class="h-5 w-5"></i>
         </div>
@@ -314,6 +618,7 @@ export function renderOwnerQueueBar({ shop, stats, role }) {
     return;
   }
 
+  const subActive = isSubscriptionActive(shop);
   bar.classList.remove('hidden');
   const toggleBtnCls = shop.isOpen
     ? 'bg-rose-500/15 text-rose-200 border-rose-500/35 hover:bg-rose-500/25'
@@ -348,7 +653,8 @@ export function renderOwnerQueueBar({ shop, stats, role }) {
       <button
         id="btn-toggle-queue-open"
         type="button"
-        class="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition ${toggleBtnCls}"
+        ${!subActive ? 'disabled' : ''}
+        class="inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${toggleBtnCls}"
       >
         <i data-lucide="${shop.isOpen ? 'lock' : 'unlock'}" class="h-4 w-4"></i>
         <span>${shop.isOpen ? 'Fechar Fila' : 'Reabrir Fila'}</span>
@@ -362,10 +668,15 @@ export function renderOwnerQueueBar({ shop, stats, role }) {
 export function renderQueueFormState({ shop, services, selectedServiceId, schedule, role }) {
   const modeHint = document.getElementById('queue-mode-hint');
   const closedBanner = document.getElementById('queue-closed-banner');
+  const closedTitle = document.getElementById('queue-closed-title');
+  const closedDesc = document.getElementById('queue-closed-desc');
   const bannerReopenBtn = document.getElementById('btn-banner-reopen-queue');
   const joinForm = document.getElementById('queue-join-form');
   const serviceSelect = document.getElementById('queue-service-select');
   const submitBtn = document.getElementById('btn-submit-queue');
+
+  const subActive = isSubscriptionActive(shop);
+  const canAcceptEntries = Boolean(shop.isOpen && subActive);
 
   if (modeHint) {
     modeHint.innerHTML =
@@ -374,14 +685,29 @@ export function renderQueueFormState({ shop, services, selectedServiceId, schedu
         : '<i data-lucide="sparkles" class="h-3.5 w-3.5 text-brand"></i><span>Auto-atendimento público</span>';
   }
 
-  if (shop.isOpen) {
+  if (canAcceptEntries) {
     closedBanner?.classList.add('hidden');
     joinForm?.classList.remove('hidden');
   } else {
     closedBanner?.classList.remove('hidden');
     joinForm?.classList.add('hidden');
+
+    if (closedTitle && closedDesc) {
+      if (!subActive) {
+        closedTitle.textContent = 'Fila online temporariamente indisponível';
+        closedDesc.textContent =
+          role === ROLES.OWNER
+            ? 'Ative sua assinatura na seção acima ou na aba Personalizar para liberar a entrada de clientes na fila.'
+            : 'Esta barbearia está com o atendimento online temporariamente indisponível no momento.';
+      } else {
+        closedTitle.textContent = 'Fila fechada no momento';
+        closedDesc.textContent =
+          'Não é possível adicionar novos nomes agora. Quem já está na fila ou na cadeira segue sendo atendido normalmente.';
+      }
+    }
+
     if (bannerReopenBtn) {
-      if (role === ROLES.OWNER) {
+      if (role === ROLES.OWNER && subActive) {
         bannerReopenBtn.classList.remove('hidden');
         bannerReopenBtn.classList.add('inline-flex');
       } else {
@@ -418,7 +744,7 @@ export function renderQueueFormState({ shop, services, selectedServiceId, schedu
     }
 
     if (submitBtn) {
-      submitBtn.disabled = services.length === 0 || !shop.isOpen;
+      submitBtn.disabled = services.length === 0 || !canAcceptEntries;
     }
 
     const chosenService = services.find((s) => s.id === serviceSelect.value) || services[0] || null;
@@ -476,7 +802,7 @@ export function renderQueuePreview({ schedule, service }) {
   refreshIcons();
 }
 
-export function renderQueueLists({ schedule, role, clientTickets = [] }) {
+export function renderQueueLists({ schedule, role, clientTickets = [], subscriptionActive = true }) {
   const container = document.getElementById('queue-lists-container');
   if (!container) return;
 
@@ -548,7 +874,8 @@ export function renderQueueLists({ schedule, role, clientTickets = [] }) {
                                 type="button"
                                 data-action="complete-queue"
                                 data-id="${escapeHtml(item.id)}"
-                                class="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400"
+                                ${!subscriptionActive ? 'disabled' : ''}
+                                class="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-2.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 <i data-lucide="check" class="h-3.5 w-3.5"></i>
                                 <span>Concluir</span>
@@ -558,7 +885,8 @@ export function renderQueueLists({ schedule, role, clientTickets = [] }) {
                                 data-action="remove-queue"
                                 data-id="${escapeHtml(item.id)}"
                                 title="Remover da cadeira"
-                                class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1c1f27] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300"
+                                ${!subscriptionActive ? 'disabled' : ''}
+                                class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1c1f27] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
                               </button>
@@ -632,7 +960,8 @@ export function renderQueueLists({ schedule, role, clientTickets = [] }) {
                                 type="button"
                                 data-action="call-queue"
                                 data-id="${escapeHtml(item.id)}"
-                                class="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+                                ${!subscriptionActive ? 'disabled' : ''}
+                                class="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 <i data-lucide="play" class="h-3.5 w-3.5"></i>
                                 <span>Chamar</span>
@@ -642,7 +971,8 @@ export function renderQueueLists({ schedule, role, clientTickets = [] }) {
                                 data-action="remove-queue"
                                 data-id="${escapeHtml(item.id)}"
                                 title="Remover da fila"
-                                class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1c1f27] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300"
+                                ${!subscriptionActive ? 'disabled' : ''}
+                                class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#1c1f27] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
                               >
                                 <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
                               </button>
@@ -689,11 +1019,18 @@ export function renderQueueLists({ schedule, role, clientTickets = [] }) {
   refreshIcons();
 }
 
-export function renderServicesTab({ services, selectedCategory, role, isOpen }) {
+export function renderServicesTab({
+  services,
+  selectedCategory,
+  role,
+  isOpen,
+  subscriptionActive = true,
+}) {
   const panel = document.getElementById('tab-panel-services');
   if (!panel) return;
 
   const isOwner = role === ROLES.OWNER;
+  const canJoin = Boolean(isOpen && subscriptionActive);
   const categories = ['Todos', ...SERVICE_CATEGORIES];
   const filtered =
     selectedCategory === 'Todos'
@@ -713,7 +1050,8 @@ export function renderServicesTab({ services, selectedCategory, role, isOpen }) 
             ? `<button
                  type="button"
                  data-action="new-service"
-                 class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+                 ${!subscriptionActive ? 'disabled' : ''}
+                 class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                >
                  <i data-lucide="plus" class="h-4 w-4"></i>
                  <span>Novo Corte</span>
@@ -791,7 +1129,8 @@ export function renderServicesTab({ services, selectedCategory, role, isOpen }) 
                                     data-action="edit-service"
                                     data-id="${escapeHtml(service.id)}"
                                     title="Editar corte"
-                                    class="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#14161b] p-1.5 text-zinc-300 transition hover:border-brand/50 hover:text-white"
+                                    ${!subscriptionActive ? 'disabled' : ''}
+                                    class="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#14161b] p-1.5 text-zinc-300 transition hover:border-brand/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
                                   >
                                     <i data-lucide="pencil" class="h-3.5 w-3.5"></i>
                                   </button>
@@ -800,7 +1139,8 @@ export function renderServicesTab({ services, selectedCategory, role, isOpen }) 
                                     data-action="delete-service"
                                     data-id="${escapeHtml(service.id)}"
                                     title="Excluir corte"
-                                    class="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#14161b] p-1.5 text-zinc-300 transition hover:border-rose-500/50 hover:text-rose-300"
+                                    ${!subscriptionActive ? 'disabled' : ''}
+                                    class="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#14161b] p-1.5 text-zinc-300 transition hover:border-rose-500/50 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
                                   >
                                     <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
                                   </button>`
@@ -811,11 +1151,11 @@ export function renderServicesTab({ services, selectedCategory, role, isOpen }) 
                              type="button"
                              data-action="quick-join-service"
                              data-id="${escapeHtml(service.id)}"
-                             ${!isOpen ? 'disabled' : ''}
+                             ${!canJoin ? 'disabled' : ''}
                              class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                            >
                              <i data-lucide="arrow-right-circle" class="h-3.5 w-3.5"></i>
-                             <span>${isOpen ? 'Entrar na Fila' : 'Fila Fechada'}</span>
+                             <span>${canJoin ? 'Entrar na Fila' : 'Indisponível'}</span>
                            </button>
                          </div>
                        </div>
@@ -831,7 +1171,7 @@ export function renderServicesTab({ services, selectedCategory, role, isOpen }) 
   refreshIcons();
 }
 
-export function renderCustomizeTab({ shop, role }) {
+export function renderCustomizeTab({ shop, role, billingBusy = false }) {
   const panel = document.getElementById('tab-panel-customize');
   if (!panel) return;
 
@@ -840,6 +1180,13 @@ export function renderCustomizeTab({ shop, role }) {
     return;
   }
 
+  const sub = getSubscriptionDisplay(shop);
+  const subBadgeMap = {
+    emerald: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+    amber: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+    rose: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
+  };
+
   const swatchesHtml = Object.values(ACCENT_PALETTE)
     .map((color) => {
       const active = shop.accentColor === color.id;
@@ -847,7 +1194,8 @@ export function renderCustomizeTab({ shop, role }) {
         <button
           type="button"
           data-accent-color="${color.id}"
-          class="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+          ${!sub.active ? 'disabled' : ''}
+          class="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
             active
               ? 'border-white bg-white/10 text-white shadow'
               : 'border-white/10 bg-[#1c1f27] text-zinc-300 hover:border-white/30'
@@ -861,6 +1209,76 @@ export function renderCustomizeTab({ shop, role }) {
     .join('');
 
   panel.innerHTML = `
+    <!-- RF13: Stripe Subscription & Plan Management Card -->
+    <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-5 sm:p-6">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="flex items-center gap-2 text-lg font-semibold text-white">
+            <i data-lucide="credit-card" class="h-5 w-5 text-brand"></i>
+            <span>Assinatura &amp; Plano</span>
+          </h2>
+          <p class="mt-0.5 text-xs text-zinc-400">
+            Gerencie seu plano recorrente do BarberQueue com pagamento seguro via Stripe.
+          </p>
+        </div>
+
+        <span class="rounded-full border px-3 py-1 text-xs font-semibold ${
+          subBadgeMap[sub.badgeTone] || subBadgeMap.rose
+        }">
+          ${escapeHtml(sub.statusLabel)}
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 gap-3 rounded-xl border border-white/10 bg-[#1c1f27]/75 p-4 sm:grid-cols-2">
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-zinc-400">Plano Atual</p>
+          <p class="mt-0.5 text-sm font-semibold text-white">${escapeHtml(sub.planLabel)}</p>
+        </div>
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-zinc-400">Próxima Renovação / Vigência</p>
+          <p class="mt-0.5 text-sm font-semibold text-white">
+            ${escapeHtml(sub.periodEndFormatted || 'Aguardando ativação')}
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          data-action="subscribe-monthly"
+          ${billingBusy ? 'disabled' : ''}
+          class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <i data-lucide="credit-card" class="h-3.5 w-3.5"></i>
+          <span>${sub.active && sub.plan === 'monthly' ? 'Trocar / Renovar Mensal' : 'Assinar Plano Mensal'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-action="subscribe-yearly"
+          ${billingBusy ? 'disabled' : ''}
+          class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <i data-lucide="sparkles" class="h-3.5 w-3.5"></i>
+          <span>${sub.active && sub.plan === 'yearly' ? 'Trocar / Renovar Anual' : 'Assinar Plano Anual'}</span>
+        </button>
+
+        ${
+          sub.hasStripeCustomer
+            ? `<button
+                 type="button"
+                 data-action="manage-billing"
+                 ${billingBusy ? 'disabled' : ''}
+                 class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+               >
+                 <i data-lucide="external-link" class="h-3.5 w-3.5"></i>
+                 <span>Gerenciar Assinatura (Stripe Portal)</span>
+               </button>`
+            : ''
+        }
+      </div>
+    </div>
+
     <div class="space-y-6 rounded-2xl border border-white/10 bg-[#14161b] p-5 sm:p-6">
       <div>
         <h2 class="text-lg font-semibold text-white">Personalizar Barbearia</h2>
@@ -869,24 +1287,25 @@ export function renderCustomizeTab({ shop, role }) {
         </p>
       </div>
 
-      <!-- Circular Avatar Upload Section (RF07) -->
+      <!-- Circular Avatar Upload Section (RF07 / RF12 Supabase Storage) -->
       <div class="flex flex-col items-center gap-4 rounded-xl border border-white/10 bg-[#1c1f27]/70 p-4 sm:flex-row">
         <img
           id="customize-avatar-preview"
-          src="${escapeHtml(shop.avatarDataUrl || DEFAULT_AVATAR_SVG_DATA_URL)}"
+          src="${escapeHtml(shop.avatarDataUrl || shop.logoUrl || DEFAULT_AVATAR_SVG_DATA_URL)}"
           alt="Prévia do ícone circular"
           class="h-20 w-20 shrink-0 rounded-full bg-[#14161b] object-cover ring-4 ring-brand ring-offset-4 ring-offset-[#1c1f27]"
         />
         <div class="flex-1 text-center sm:text-left">
-          <p class="text-sm font-semibold text-white">Ícone Circular da Barbearia</p>
+          <p class="text-sm font-semibold text-white">Ícone Circular da Barbearia (Supabase Storage)</p>
           <p class="mt-0.5 text-xs text-zinc-400">
-            Recorte centralizado automático em formato quadrado e redimensionado para carregamento rápido.
+            Recorte centralizado 1:1 e redimensionamento 256×256 antes do envio para o bucket público <code>shop-logos</code>.
           </p>
           <div class="mt-3 flex flex-wrap justify-center gap-2 sm:justify-start">
             <button
               id="btn-customize-upload-avatar"
               type="button"
-              class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+              ${!sub.active ? 'disabled' : ''}
+              class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <i data-lucide="upload" class="h-3.5 w-3.5"></i>
               <span>Enviar Foto</span>
@@ -894,7 +1313,7 @@ export function renderCustomizeTab({ shop, role }) {
             <button
               id="btn-customize-reset-avatar"
               type="button"
-              ${!shop.avatarDataUrl ? 'disabled' : ''}
+              ${(!shop.avatarDataUrl && !shop.logoUrl) || !sub.active ? 'disabled' : ''}
               class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-white/25 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <i data-lucide="rotate-ccw" class="h-3.5 w-3.5"></i>
@@ -923,8 +1342,9 @@ export function renderCustomizeTab({ shop, role }) {
               type="text"
               required
               maxlength="70"
+              ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.name)}"
-              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
             />
           </div>
 
@@ -937,8 +1357,9 @@ export function renderCustomizeTab({ shop, role }) {
               name="hours"
               type="text"
               maxlength="70"
+              ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.hours)}"
-              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
             />
           </div>
         </div>
@@ -952,8 +1373,9 @@ export function renderCustomizeTab({ shop, role }) {
             name="slogan"
             type="text"
             maxlength="120"
+            ${!sub.active ? 'disabled' : ''}
             value="${escapeHtml(shop.slogan)}"
-            class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+            class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
           />
         </div>
 
@@ -967,8 +1389,9 @@ export function renderCustomizeTab({ shop, role }) {
               name="address"
               type="text"
               maxlength="120"
+              ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.address)}"
-              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
             />
           </div>
 
@@ -981,8 +1404,9 @@ export function renderCustomizeTab({ shop, role }) {
               name="phone"
               type="text"
               maxlength="40"
+              ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.phone)}"
-              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
             />
           </div>
         </div>
@@ -999,8 +1423,9 @@ export function renderCustomizeTab({ shop, role }) {
               min="1"
               max="20"
               required
+              ${!sub.active ? 'disabled' : ''}
               value="${shop.barbersCount}"
-              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
             />
           </div>
 
@@ -1011,7 +1436,8 @@ export function renderCustomizeTab({ shop, role }) {
             <select
               id="shop-input-status"
               name="isOpen"
-              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+              ${!sub.active ? 'disabled' : ''}
+              class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
             >
               <option value="true" ${shop.isOpen ? 'selected' : ''}>Aberta (aceitando fila)</option>
               <option value="false" ${!shop.isOpen ? 'selected' : ''}>Fechada (fila pausada)</option>
@@ -1025,6 +1451,7 @@ export function renderCustomizeTab({ shop, role }) {
                 id="shop-input-show-products"
                 name="showProducts"
                 type="checkbox"
+                ${!sub.active ? 'disabled' : ''}
                 ${shop.showProducts ? 'checked' : ''}
                 class="h-4 w-4 accent-[var(--brand-accent)]"
               />
@@ -1035,7 +1462,8 @@ export function renderCustomizeTab({ shop, role }) {
         <div class="flex justify-end pt-2">
           <button
             type="submit"
-            class="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-brand/20 transition hover:brightness-110"
+            ${!sub.active ? 'disabled' : ''}
+            class="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-brand/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <i data-lucide="save" class="h-4 w-4"></i>
             <span>Salvar Alterações</span>
@@ -1058,6 +1486,7 @@ export function renderProductsTab({ products, shop, role }) {
     return;
   }
 
+  const subActive = isSubscriptionActive(shop);
   const badgeStyle = {
     in_stock: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     low_stock: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
@@ -1078,7 +1507,8 @@ export function renderProductsTab({ products, shop, role }) {
                  <button
                    id="btn-toggle-products-visibility"
                    type="button"
-                   class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
+                   ${!subActive ? 'disabled' : ''}
+                   class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
                      shop.showProducts
                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
                        : 'border-zinc-600/40 bg-[#1c1f27] text-zinc-300 hover:border-white/30'
@@ -1091,7 +1521,8 @@ export function renderProductsTab({ products, shop, role }) {
                  <button
                    type="button"
                    data-action="new-product"
-                   class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+                   ${!subActive ? 'disabled' : ''}
+                   class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                  >
                    <i data-lucide="plus" class="h-4 w-4"></i>
                    <span>Novo Produto</span>
@@ -1157,7 +1588,8 @@ export function renderProductsTab({ products, shop, role }) {
                                     data-action="edit-product"
                                     data-id="${escapeHtml(product.id)}"
                                     title="Editar produto"
-                                    class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#14161b] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-brand/50 hover:text-white"
+                                    ${!subActive ? 'disabled' : ''}
+                                    class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#14161b] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-brand/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-45"
                                   >
                                     <i data-lucide="pencil" class="h-3.5 w-3.5"></i>
                                     <span>Editar</span>
@@ -1167,7 +1599,8 @@ export function renderProductsTab({ products, shop, role }) {
                                     data-action="delete-product"
                                     data-id="${escapeHtml(product.id)}"
                                     title="Excluir produto"
-                                    class="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#14161b] p-1.5 text-zinc-300 transition hover:border-rose-500/50 hover:text-rose-300"
+                                    ${!subActive ? 'disabled' : ''}
+                                    class="inline-flex items-center justify-center rounded-lg border border-white/10 bg-[#14161b] p-1.5 text-zinc-300 transition hover:border-rose-500/50 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
                                   >
                                     <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
                                   </button>
@@ -1204,6 +1637,115 @@ function showModalHtml(html) {
   backdrop.classList.remove('hidden');
   backdrop.classList.add('flex');
   refreshIcons();
+}
+
+export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
+  const isSignup = mode === 'signup';
+  showModalHtml(`
+    <div class="flex items-center justify-between border-b border-white/10 px-5 py-4">
+      <h3 id="modal-title" class="flex items-center gap-2 text-base font-semibold text-white">
+        <i data-lucide="shield-check" class="h-4 w-4 text-brand"></i>
+        <span>${isSignup ? 'Cadastrar Minha Barbearia' : 'Acesso do Proprietário'}</span>
+      </h3>
+      <button type="button" data-modal-close class="rounded-lg p-1 text-zinc-400 hover:bg-white/5 hover:text-white">
+        <i data-lucide="x" class="h-4 w-4"></i>
+      </button>
+    </div>
+
+    <div class="p-5 space-y-4">
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 rounded-xl border border-white/10 bg-[#1c1f27] p-1">
+        <button
+          type="button"
+          data-auth-switch="login"
+          class="rounded-lg py-2 text-xs font-semibold transition ${
+            !isSignup ? 'bg-brand text-zinc-950' : 'text-zinc-300 hover:text-white'
+          }"
+        >
+          Entrar na Conta
+        </button>
+        <button
+          type="button"
+          data-auth-switch="signup"
+          class="rounded-lg py-2 text-xs font-semibold transition ${
+            isSignup ? 'bg-brand text-zinc-950' : 'text-zinc-300 hover:text-white'
+          }"
+        >
+          Criar Barbearia
+        </button>
+      </div>
+
+      ${
+        isSandbox && !isSignup
+          ? `<div class="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+               Conta demo do Sandbox: <strong>dono@barberqueue.demo</strong> / senha: <strong>demo-password-123</strong> (ou crie uma nova conta ao lado).
+             </div>`
+          : ''
+      }
+
+      <form id="modal-auth-form" class="space-y-4">
+        <input type="hidden" name="authMode" value="${isSignup ? 'signup' : 'login'}" />
+
+        ${
+          isSignup
+            ? `<div>
+                 <label class="mb-1.5 block text-xs font-medium text-zinc-300">Nome da Barbearia *</label>
+                 <input
+                   name="shopName"
+                   type="text"
+                   required
+                   maxlength="70"
+                   placeholder="Ex: Barbearia Império"
+                   class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
+                 />
+               </div>`
+            : ''
+        }
+
+        <div>
+          <label class="mb-1.5 block text-xs font-medium text-zinc-300">E-mail *</label>
+          <input
+            name="email"
+            type="email"
+            required
+            maxlength="120"
+            placeholder="barbeiro@exemplo.com"
+            class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label class="mb-1.5 block text-xs font-medium text-zinc-300">Senha *</label>
+          <input
+            name="password"
+            type="password"
+            required
+            minlength="6"
+            maxlength="100"
+            placeholder="Mínimo de 6 caracteres"
+            class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
+          />
+        </div>
+
+        <div class="flex justify-end gap-2 border-t border-white/10 pt-4">
+          <button
+            type="button"
+            data-modal-close
+            class="rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2 text-xs font-medium text-zinc-300 hover:text-white"
+          >
+            Cancelar
+          </button>
+          <button
+            id="btn-submit-auth"
+            type="submit"
+            class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+          >
+            <i data-lucide="log-in" class="h-3.5 w-3.5"></i>
+            <span>${isSignup ? 'Cadastrar e Criar Página' : 'Entrar no Painel'}</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  `);
 }
 
 export function openServiceModal(service = null) {
@@ -1444,7 +1986,7 @@ export function openConfirmModal({ title, message, confirmLabel = 'Confirmar' })
   `);
 }
 
-export function openShareModal({ shopName, shareUrl }) {
+export function openShareModal({ shopName, shareUrl, isAuthenticatedOwner = false }) {
   showModalHtml(`
     <div class="flex items-center justify-between border-b border-white/10 px-5 py-4">
       <h3 id="modal-title" class="flex items-center gap-2 text-base font-semibold text-white">
@@ -1460,7 +2002,7 @@ export function openShareModal({ shopName, shareUrl }) {
       <p class="text-xs leading-relaxed text-zinc-300">
         Compartilhe este link com os clientes de <strong>${escapeHtml(
           shopName
-        )}</strong>. Ele abre diretamente a <strong>Página do Cliente (Somente Leitura)</strong> para acompanhar a fila, ver cortes/produtos e colocar o próprio nome.
+        )}</strong>. Ele abre diretamente a <strong>Página do Cliente (Somente Leitura)</strong> sem exigir login.
       </p>
 
       <div class="flex items-center gap-2">
@@ -1489,14 +2031,18 @@ export function openShareModal({ shopName, shareUrl }) {
         >
           Fechar
         </button>
-        <button
-          id="btn-preview-client-mode"
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2 text-xs font-semibold text-brand transition hover:bg-brand/20"
-        >
-          <i data-lucide="eye" class="h-3.5 w-3.5"></i>
-          <span>Abrir Página do Cliente</span>
-        </button>
+        ${
+          isAuthenticatedOwner
+            ? `<button
+                 id="btn-preview-client-mode"
+                 type="button"
+                 class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2 text-xs font-semibold text-brand transition hover:bg-brand/20"
+               >
+                 <i data-lucide="eye" class="h-3.5 w-3.5"></i>
+                 <span>Ver Página do Cliente</span>
+               </button>`
+            : ''
+        }
       </div>
     </div>
   `);

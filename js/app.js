@@ -1,57 +1,140 @@
-import { ACCENT_PALETTE } from './constants.js';
-import { processAvatarFile } from './imageUtils.js';
+import {
+  isSubscriptionActive,
+  openStripeCustomerPortal,
+  startStripeCheckout,
+} from './billing.js';
+import { isSupabaseConfigured } from './config.js';
+import { ACCENT_PALETTE, createDefaultState } from './constants.js';
+import { processAvatarBlob } from './imageUtils.js';
 import { computeQueueSchedule, slugify } from './queueAlgorithm.js';
 import { ACTIONS, ROLES, assertPermission } from './rbac.js';
+import { subscribeToBarbershopRealtime } from './realtime.js';
 import {
+  callCustomerInDb,
+  clearShopLogoInDb,
+  completeCustomerInDb,
+  createBarbershopForOwner,
+  createProductInDb,
+  createServiceInDb,
+  deleteProductInDb,
+  deleteServiceInDb,
+  joinQueueInDb,
   loadClientTickets,
   loadState,
+  removeCustomerInDb,
   saveClientTickets,
   saveState,
+  updateProductInDb,
+  updateServiceInDb,
+  uploadShopLogoToStorage,
 } from './storage.js';
+import { getSupabaseClient, resetSupabaseClientCache } from './supabaseClient.js';
 import {
   applyBrandTheme,
   closeModal,
+  openAuthModal,
   openConfirmModal,
   openProductModal,
   openServiceModal,
   openShareModal,
+  renderAppStateScreen,
   renderCustomizeTab,
+  renderEnvBanner,
   renderOwnerQueueBar,
   renderProductsTab,
   renderQueueFormState,
   renderQueueLists,
   renderQueuePreview,
-  renderRoleSwitch,
+  renderRealtimeStatus,
   renderServicesTab,
   renderShopHeader,
+  renderSubscriptionGateBanner,
   renderTabs,
+  renderTopAuthControls,
   showToast,
 } from './ui.js';
 
-let state = loadState();
+const SANDBOX_FLAG_KEY = 'barberqueue_sandbox_mode_v2';
+const PENDING_SHOP_NAME_KEY = 'barberqueue_pending_shop_name_v2';
+
+let supabase = null;
+let sessionUser = null;
+let state = createDefaultState();
+let hasLoadedShop = false;
 let clientTickets = loadClientTickets();
 
-const initialParams = new URLSearchParams(window.location.search);
-let role = initialParams.get('modo') === 'cliente' ? ROLES.CLIENT : ROLES.OWNER;
+let role = ROLES.CLIENT;
+let ownerPreviewingAsClient = false;
 let activeTab = 'queue';
 let selectedServiceCategory = 'Todos';
-let selectedQueueServiceId = state.services[0]?.id || '';
+let selectedQueueServiceId = '';
 let pendingConfirmHandler = null;
+let billingBusy = false;
 
-function generateId(prefix) {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+let cleanupRealtime = null;
+let currentRealtimeShopId = null;
+let realtimeRefreshTimer = null;
+
+function extractRequestedSlug() {
+  const pathMatch = window.location.pathname.match(/^\/b\/([a-z0-9-]+)\/?$/i);
+  if (pathMatch && pathMatch[1]) {
+    return slugify(pathMatch[1]);
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const rawSlug = params.get('slug') || params.get('barbearia');
+  return rawSlug ? slugify(rawSlug) : null;
+}
+
+function isSandboxRequested() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('sandbox') === '1') {
+    try {
+      sessionStorage.setItem(SANDBOX_FLAG_KEY, '1');
+    } catch {
+      // Ignore sessionStorage block
+    }
+    return true;
+  }
+  try {
+    return sessionStorage.getItem(SANDBOX_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function isAuthenticatedShopOwner() {
+  return Boolean(
+    hasLoadedShop &&
+      sessionUser?.id &&
+      state?.shop?.ownerId &&
+      String(sessionUser.id) === String(state.shop.ownerId)
+  );
+}
+
+function computeEffectiveRole() {
+  if (!isAuthenticatedShopOwner()) {
+    return ROLES.CLIENT;
+  }
+  return ownerPreviewingAsClient ? ROLES.CLIENT : ROLES.OWNER;
 }
 
 function buildPublicShareUrl() {
-  const url = new URL(window.location.href);
-  url.searchParams.set('barbearia', slugify(state.shop.name));
-  url.searchParams.set('modo', 'cliente');
+  const url = new URL(window.location.origin + window.location.pathname);
+  if (!window.location.pathname.startsWith('/b/')) {
+    url.searchParams.set('slug', slugify(state.shop.slug || state.shop.name));
+  }
+  if (supabase?.isSandbox) {
+    url.searchParams.set('sandbox', '1');
+  }
   return url.toString();
 }
 
 function syncDocumentMetadata() {
-  document.title = `${state.shop.name} — BarberQueue`;
-  applyBrandTheme(state.shop.accentColor);
+  if (hasLoadedShop && state?.shop?.name) {
+    document.title = `${state.shop.name} — BarberQueue`;
+    applyBrandTheme(state.shop.accentColor);
+  }
 }
 
 function ensureValidActiveTab() {
@@ -66,13 +149,33 @@ function ensureValidActiveTab() {
 }
 
 function renderAll() {
+  role = computeEffectiveRole();
   ensureValidActiveTab();
   syncDocumentMetadata();
 
+  renderEnvBanner({ isSandbox: Boolean(supabase?.isSandbox) });
+  renderTopAuthControls({
+    role,
+    isAuthenticatedOwner: isAuthenticatedShopOwner(),
+    sessionUser,
+    hasShop: hasLoadedShop,
+  });
+
+  if (!hasLoadedShop) {
+    return;
+  }
+
+  renderAppStateScreen({ mode: null });
+
   const now = Date.now();
+  const subActive = isSubscriptionActive(state.shop, now);
   const schedule = computeQueueSchedule(state.queue, state.shop.barbersCount, now);
 
-  renderRoleSwitch(role);
+  if (!selectedQueueServiceId || !state.services.some((s) => s.id === selectedQueueServiceId)) {
+    selectedQueueServiceId = state.services[0]?.id || '';
+  }
+
+  renderSubscriptionGateBanner({ shop: state.shop, role, billingBusy });
   renderShopHeader({ shop: state.shop, schedule, role });
   renderTabs({
     role,
@@ -88,27 +191,36 @@ function renderAll() {
     schedule,
     role,
   });
-  renderQueueLists({ schedule, role, clientTickets });
+  renderQueueLists({
+    schedule,
+    role,
+    clientTickets,
+    subscriptionActive: subActive,
+  });
   renderServicesTab({
     services: state.services,
     selectedCategory: selectedServiceCategory,
     role,
     isOpen: state.shop.isOpen,
+    subscriptionActive: subActive,
   });
-  renderCustomizeTab({ shop: state.shop, role });
+  renderCustomizeTab({ shop: state.shop, role, billingBusy });
   renderProductsTab({ products: state.products, shop: state.shop, role });
 }
 
-/**
- * Refreshes live clock times, remaining chair minutes, and previews
- * without touching form inputs or tab panels.
- */
 function refreshLiveEstimates() {
+  if (!hasLoadedShop) return;
   const now = Date.now();
+  const subActive = isSubscriptionActive(state.shop, now);
   const schedule = computeQueueSchedule(state.queue, state.shop.barbersCount, now);
 
   renderShopHeader({ shop: state.shop, schedule, role });
-  renderQueueLists({ schedule, role, clientTickets });
+  renderQueueLists({
+    schedule,
+    role,
+    clientTickets,
+    subscriptionActive: subActive,
+  });
 
   const serviceSelect = document.getElementById('queue-service-select');
   const serviceId = serviceSelect?.value || selectedQueueServiceId;
@@ -116,41 +228,244 @@ function refreshLiveEstimates() {
   renderQueuePreview({ schedule, service });
 }
 
-function persistAndRender() {
-  const ok = saveState(state);
-  if (!ok) {
-    showToast('Aviso: armazenamento local cheio ou indisponível; alterações mantidas na sessão.', 'warning');
+function attachRealtimeForCurrentShop() {
+  if (!supabase || !hasLoadedShop || !state?.shop?.id) {
+    cleanupRealtime?.();
+    cleanupRealtime = null;
+    currentRealtimeShopId = null;
+    renderRealtimeStatus('CLOSED');
+    return;
   }
-  renderAll();
+
+  if (currentRealtimeShopId === state.shop.id && cleanupRealtime) {
+    return;
+  }
+
+  cleanupRealtime?.();
+  currentRealtimeShopId = state.shop.id;
+
+  const scheduleRealtimeReload = () => {
+    if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer);
+    realtimeRefreshTimer = setTimeout(() => {
+      reloadCurrentShop({ barbershopId: currentRealtimeShopId, silent: true });
+    }, 120);
+  };
+
+  cleanupRealtime = subscribeToBarbershopRealtime(supabase, currentRealtimeShopId, {
+    onBarbershopChange: scheduleRealtimeReload,
+    onQueueChange: scheduleRealtimeReload,
+    onStatusChange: (status) => renderRealtimeStatus(status),
+  });
 }
 
-function setRole(newRole) {
-  if (newRole !== ROLES.OWNER && newRole !== ROLES.CLIENT) return;
-  if (role === newRole) return;
-  role = newRole;
-  closeModal();
-  renderAll();
-  showToast(
-    role === ROLES.CLIENT
-      ? 'Visualizando Página Pública do Cliente (somente leitura).'
-      : 'Modo Painel do Dono ativado.',
-    'info'
-  );
-}
+async function reloadCurrentShop({
+  slug = undefined,
+  ownerId = undefined,
+  barbershopId = undefined,
+  silent = false,
+} = {}) {
+  if (!supabase) return;
 
-function runAction(action, fn) {
+  const requestedSlug = slug !== undefined ? slug : extractRequestedSlug();
+  const targetOwnerId =
+    ownerId !== undefined
+      ? ownerId
+      : !requestedSlug && sessionUser?.id
+      ? sessionUser.id
+      : null;
+
   try {
-    assertPermission(role, action, { isOpen: state.shop.isOpen });
-    fn();
+    if (!silent && !hasLoadedShop) {
+      renderAppStateScreen({ mode: 'loading' });
+    }
+
+    const loaded = await loadState(supabase, {
+      barbershopId: barbershopId || null,
+      slug: barbershopId ? null : requestedSlug,
+      ownerId: barbershopId || requestedSlug ? null : targetOwnerId,
+      includeTodayStats: Boolean(sessionUser?.id),
+    });
+
+    if (!loaded) {
+      hasLoadedShop = false;
+      attachRealtimeForCurrentShop();
+      renderTopAuthControls({
+        role: ROLES.CLIENT,
+        isAuthenticatedOwner: false,
+        sessionUser,
+        hasShop: false,
+      });
+      renderAppStateScreen({ mode: 'not_found', slug: requestedSlug || '' });
+      return;
+    }
+
+    state = loaded;
+    hasLoadedShop = true;
+    renderAll();
+    attachRealtimeForCurrentShop();
+  } catch (err) {
+    if (!silent) {
+      showToast(err?.message || 'Erro ao carregar dados da barbearia no Supabase.', 'error');
+    }
+  }
+}
+
+async function runAction(action, asyncFn) {
+  try {
+    role = computeEffectiveRole();
+    assertPermission(role, action, {
+      isOpen: state.shop.isOpen,
+      subscriptionActive: isSubscriptionActive(state.shop),
+    });
+    await asyncFn();
   } catch (err) {
     showToast(err?.message || 'Não foi possível executar esta ação.', 'error');
   }
 }
 
-function handleToggleQueueOpen() {
-  runAction(ACTIONS.TOGGLE_QUEUE, () => {
-    state.shop.isOpen = !state.shop.isOpen;
-    persistAndRender();
+function setOwnerViewMode(targetRole) {
+  if (!isAuthenticatedShopOwner()) {
+    openAuthModal({ mode: 'login', isSandbox: Boolean(supabase?.isSandbox) });
+    return;
+  }
+
+  ownerPreviewingAsClient = targetRole === ROLES.CLIENT;
+  closeModal();
+  renderAll();
+  showToast(
+    ownerPreviewingAsClient
+      ? 'Visualizando como Cliente (somente leitura).'
+      : 'Modo Painel do Dono ativado.',
+    'info'
+  );
+}
+
+async function handleAuthFormSubmit(form) {
+  if (!supabase) return;
+  const data = new FormData(form);
+  const authMode = String(data.get('authMode') || 'login');
+  const email = String(data.get('email') || '').trim();
+  const password = String(data.get('password') || '');
+  const shopName = String(data.get('shopName') || '').trim();
+
+  const submitBtn = document.getElementById('btn-submit-auth');
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    if (authMode === 'signup') {
+      if (!shopName) {
+        showToast('Informe o nome da sua barbearia.', 'warning');
+        return;
+      }
+
+      const { data: signUpData, error } = await supabase.auth.signUp({ email, password });
+      if (error) throw error;
+
+      if (!signUpData?.session) {
+        try {
+          sessionStorage.setItem(PENDING_SHOP_NAME_KEY, shopName);
+        } catch {
+          // Ignore sessionStorage failure
+        }
+        closeModal();
+        showToast(
+          'Conta criada! Confirme seu e-mail e faça login para concluir a criação da barbearia.',
+          'info'
+        );
+        return;
+      }
+
+      sessionUser = signUpData.user;
+      const createdShop = await createBarbershopForOwner(supabase, {
+        ownerId: sessionUser.id,
+        shopName,
+      });
+
+      ownerPreviewingAsClient = false;
+      activeTab = 'customize';
+      closeModal();
+
+      // Clear ?slug= from URL if navigating to newly created owner shop
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('slug');
+      cleanUrl.searchParams.delete('barbearia');
+      window.history.replaceState({}, '', cleanUrl.toString());
+
+      await reloadCurrentShop({ barbershopId: createdShop.id });
+      showToast('Barbearia criada! Ative sua assinatura para liberar a fila pública.', 'success');
+      return;
+    }
+
+    const { data: signInData, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+
+    sessionUser = signInData.user;
+    let ownerShopState = await loadState(supabase, {
+      ownerId: sessionUser.id,
+      includeTodayStats: true,
+    });
+
+    if (!ownerShopState) {
+      let pendingName = 'Minha Barbearia';
+      try {
+        pendingName = sessionStorage.getItem(PENDING_SHOP_NAME_KEY) || pendingName;
+        sessionStorage.removeItem(PENDING_SHOP_NAME_KEY);
+      } catch {
+        // Ignore storage error
+      }
+      await createBarbershopForOwner(supabase, {
+        ownerId: sessionUser.id,
+        shopName: pendingName,
+      });
+      ownerShopState = await loadState(supabase, {
+        ownerId: sessionUser.id,
+        includeTodayStats: true,
+      });
+    }
+
+    ownerPreviewingAsClient = false;
+    closeModal();
+
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('slug');
+    cleanUrl.searchParams.delete('barbearia');
+    window.history.replaceState({}, '', cleanUrl.toString());
+
+    if (ownerShopState) {
+      state = ownerShopState;
+      hasLoadedShop = true;
+      renderAll();
+      attachRealtimeForCurrentShop();
+    }
+    showToast('Bem-vindo(a) ao Painel do Dono!', 'success');
+  } catch (err) {
+    showToast(err?.message || 'Falha na autenticação.', 'error');
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+async function handleLogout() {
+  if (!supabase) return;
+  await supabase.auth.signOut();
+  sessionUser = null;
+  ownerPreviewingAsClient = false;
+  role = ROLES.CLIENT;
+  await reloadCurrentShop({ barbershopId: state?.shop?.id || null, silent: true });
+  renderAll();
+  showToast('Sessão encerrada. Exibindo Página Pública do Cliente.', 'info');
+}
+
+async function handleToggleQueueOpen() {
+  await runAction(ACTIONS.TOGGLE_QUEUE, async () => {
+    const nextOpen = !state.shop.isOpen;
+    state.shop.isOpen = nextOpen;
+    const saved = await saveState(state, supabase);
+    if (!saved) {
+      state.shop.isOpen = !nextOpen;
+      throw new Error('Não foi possível alterar o status da fila no Supabase.');
+    }
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
     showToast(
       state.shop.isOpen ? 'Fila reaberta para novos clientes.' : 'Fila fechada para novas entradas.',
       state.shop.isOpen ? 'success' : 'warning'
@@ -158,9 +473,9 @@ function handleToggleQueueOpen() {
   });
 }
 
-function handleJoinQueueSubmit(e) {
+async function handleJoinQueueSubmit(e) {
   e.preventDefault();
-  runAction(ACTIONS.JOIN_QUEUE, () => {
+  await runAction(ACTIONS.JOIN_QUEUE, async () => {
     const nameInput = document.getElementById('queue-customer-name');
     const serviceSelect = document.getElementById('queue-service-select');
     const notesInput = document.getElementById('queue-customer-notes');
@@ -179,23 +494,15 @@ function handleJoinQueueSubmit(e) {
     }
 
     const notes = notesInput?.value.trim() || '';
-    const entry = {
-      id: generateId('q'),
+    const inserted = await joinQueueInDb(supabase, {
+      barbershopId: state.shop.id,
       customerName,
       serviceId: service.id,
-      serviceName: service.name,
-      price: service.price,
-      durationMin: service.durationMin,
       notes,
-      status: 'waiting',
-      joinedAt: Date.now(),
-      startedAt: null,
-    };
+    });
 
-    state.queue.push(entry);
-
-    if (role === ROLES.CLIENT) {
-      clientTickets.push(entry.id);
+    if (role === ROLES.CLIENT && inserted?.id) {
+      clientTickets.push(String(inserted.id));
       saveClientTickets(clientTickets);
     }
 
@@ -203,54 +510,51 @@ function handleJoinQueueSubmit(e) {
     if (notesInput) notesInput.value = '';
     selectedQueueServiceId = service.id;
 
-    persistAndRender();
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
     showToast(`${customerName} entrou na fila!`, 'success');
   });
 }
 
-function handleCallCustomer(id) {
-  runAction(ACTIONS.CALL_CUSTOMER, () => {
+async function handleCallCustomer(id) {
+  await runAction(ACTIONS.CALL_CUSTOMER, async () => {
     const entry = state.queue.find((q) => q.id === id && q.status === 'waiting');
     if (!entry) return;
-    entry.status = 'in_service';
-    entry.startedAt = Date.now();
-    persistAndRender();
+    await callCustomerInDb(supabase, id);
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
     showToast(`${entry.customerName} foi chamado(a) para a cadeira.`, 'success');
   });
 }
 
-function handleCompleteCustomer(id) {
-  runAction(ACTIONS.COMPLETE_CUSTOMER, () => {
-    const idx = state.queue.findIndex((q) => q.id === id);
-    if (idx === -1) return;
-    const [removed] = state.queue.splice(idx, 1);
-    state.stats.completedToday += 1;
-    state.stats.revenueToday += Number(removed.price) || 0;
+async function handleCompleteCustomer(id) {
+  await runAction(ACTIONS.COMPLETE_CUSTOMER, async () => {
+    const entry = state.queue.find((q) => q.id === id);
+    if (!entry) return;
+    await completeCustomerInDb(supabase, id);
 
     if (clientTickets.includes(id)) {
       clientTickets = clientTickets.filter((ticketId) => ticketId !== id);
       saveClientTickets(clientTickets);
     }
 
-    persistAndRender();
-    showToast(`Atendimento de ${removed.customerName} concluído.`, 'success');
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+    showToast(`Atendimento de ${entry.customerName} concluído.`, 'success');
   });
 }
 
-function handleRemoveCustomer(id) {
-  runAction(ACTIONS.REMOVE_CUSTOMER, () => {
+async function handleRemoveCustomer(id) {
+  await runAction(ACTIONS.REMOVE_CUSTOMER, async () => {
     const entry = state.queue.find((q) => q.id === id);
     if (!entry) return;
 
-    pendingConfirmHandler = () => {
-      runAction(ACTIONS.REMOVE_CUSTOMER, () => {
-        state.queue = state.queue.filter((q) => q.id !== id);
+    pendingConfirmHandler = async () => {
+      await runAction(ACTIONS.REMOVE_CUSTOMER, async () => {
+        await removeCustomerInDb(supabase, id);
         if (clientTickets.includes(id)) {
           clientTickets = clientTickets.filter((ticketId) => ticketId !== id);
           saveClientTickets(clientTickets);
         }
         closeModal();
-        persistAndRender();
+        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
         showToast(`${entry.customerName} foi removido(a) da fila.`, 'info');
       });
     };
@@ -263,8 +567,8 @@ function handleRemoveCustomer(id) {
   });
 }
 
-function handleSaveServiceForm(form) {
-  runAction(ACTIONS.MANAGE_SERVICES, () => {
+async function handleSaveServiceForm(form) {
+  await runAction(ACTIONS.MANAGE_SERVICES, async () => {
     const data = new FormData(form);
     const id = String(data.get('itemId') || '').trim();
     const name = String(data.get('name') || '').trim();
@@ -279,49 +583,40 @@ function handleSaveServiceForm(form) {
     }
 
     if (id) {
-      const existing = state.services.find((s) => s.id === id);
-      if (existing) {
-        existing.name = name;
-        existing.category = category;
-        existing.price = price;
-        existing.durationMin = durationMin;
-        existing.description = description;
-      }
+      await updateServiceInDb(supabase, id, { name, category, price, durationMin, description });
       showToast('Corte atualizado com sucesso.', 'success');
     } else {
-      const newService = {
-        id: generateId('srv'),
+      const created = await createServiceInDb(supabase, state.shop.id, {
         name,
         category,
         price,
         durationMin,
         description,
-      };
-      state.services.push(newService);
-      if (!selectedQueueServiceId) {
-        selectedQueueServiceId = newService.id;
+      });
+      if (!selectedQueueServiceId && created?.id) {
+        selectedQueueServiceId = String(created.id);
       }
       showToast('Novo corte adicionado.', 'success');
     }
 
     closeModal();
-    persistAndRender();
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
   });
 }
 
-function handleDeleteService(id) {
-  runAction(ACTIONS.MANAGE_SERVICES, () => {
+async function handleDeleteService(id) {
+  await runAction(ACTIONS.MANAGE_SERVICES, async () => {
     const service = state.services.find((s) => s.id === id);
     if (!service) return;
 
-    pendingConfirmHandler = () => {
-      runAction(ACTIONS.MANAGE_SERVICES, () => {
-        state.services = state.services.filter((s) => s.id !== id);
+    pendingConfirmHandler = async () => {
+      await runAction(ACTIONS.MANAGE_SERVICES, async () => {
+        await deleteServiceInDb(supabase, id);
         if (selectedQueueServiceId === id) {
-          selectedQueueServiceId = state.services[0]?.id || '';
+          selectedQueueServiceId = '';
         }
         closeModal();
-        persistAndRender();
+        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
         showToast(`Corte "${service.name}" excluído.`, 'info');
       });
     };
@@ -334,8 +629,8 @@ function handleDeleteService(id) {
   });
 }
 
-function handleSaveProductForm(form) {
-  runAction(ACTIONS.MANAGE_PRODUCTS, () => {
+async function handleSaveProductForm(form) {
+  await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
     const data = new FormData(form);
     const id = String(data.get('itemId') || '').trim();
     const name = String(data.get('name') || '').trim();
@@ -350,18 +645,10 @@ function handleSaveProductForm(form) {
     }
 
     if (id) {
-      const existing = state.products.find((p) => p.id === id);
-      if (existing) {
-        existing.name = name;
-        existing.category = category;
-        existing.price = price;
-        existing.availability = availability;
-        existing.description = description;
-      }
+      await updateProductInDb(supabase, id, { name, category, price, availability, description });
       showToast('Produto atualizado com sucesso.', 'success');
     } else {
-      state.products.push({
-        id: generateId('prd'),
+      await createProductInDb(supabase, state.shop.id, {
         name,
         category,
         price,
@@ -372,20 +659,20 @@ function handleSaveProductForm(form) {
     }
 
     closeModal();
-    persistAndRender();
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
   });
 }
 
-function handleDeleteProduct(id) {
-  runAction(ACTIONS.MANAGE_PRODUCTS, () => {
+async function handleDeleteProduct(id) {
+  await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
     const product = state.products.find((p) => p.id === id);
     if (!product) return;
 
-    pendingConfirmHandler = () => {
-      runAction(ACTIONS.MANAGE_PRODUCTS, () => {
-        state.products = state.products.filter((p) => p.id !== id);
+    pendingConfirmHandler = async () => {
+      await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
+        await deleteProductInDb(supabase, id);
         closeModal();
-        persistAndRender();
+        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
         showToast(`Produto "${product.name}" excluído.`, 'info');
       });
     };
@@ -398,8 +685,8 @@ function handleDeleteProduct(id) {
   });
 }
 
-function handleCustomizeFormSubmit(form) {
-  runAction(ACTIONS.UPDATE_SHOP, () => {
+async function handleCustomizeFormSubmit(form) {
+  await runAction(ACTIONS.UPDATE_SHOP, async () => {
     const data = new FormData(form);
     const name = String(data.get('name') || '').trim();
     if (!name) {
@@ -416,33 +703,120 @@ function handleCustomizeFormSubmit(form) {
     state.shop.isOpen = String(data.get('isOpen')) === 'true';
     state.shop.showProducts = Boolean(data.get('showProducts'));
 
-    persistAndRender();
+    const ok = await saveState(state, supabase);
+    if (!ok) {
+      throw new Error('Não foi possível salvar as configurações no Supabase.');
+    }
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
     showToast('Personalização salva com sucesso!', 'success');
   });
 }
 
 async function handleAvatarUpload(file) {
   if (!file) return;
-  try {
-    assertPermission(role, ACTIONS.UPDATE_SHOP, { isOpen: state.shop.isOpen });
-    const dataUrl = await processAvatarFile(file, 256);
-    state.shop.avatarDataUrl = dataUrl;
-    persistAndRender();
-    showToast('Ícone da barbearia atualizado!', 'success');
-  } catch (err) {
-    showToast(err?.message || 'Erro ao atualizar ícone.', 'error');
+  await runAction(ACTIONS.UPDATE_SHOP, async () => {
+    const blob = await processAvatarBlob(file, 256);
+    await uploadShopLogoToStorage(supabase, state.shop.id, blob);
+    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+    showToast('Ícone enviado ao Supabase Storage com sucesso!', 'success');
+  });
+}
+
+async function handleStartSubscriptionCheckout(plan) {
+  await runAction(ACTIONS.MANAGE_BILLING, async () => {
+    billingBusy = true;
+    renderAll();
+    try {
+      const result = await startStripeCheckout(supabase, { plan });
+      if (result.sandboxSimulated) {
+        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+        showToast(
+          `Assinatura (${plan === 'yearly' ? 'Anual' : 'Mensal'}) ativada em modo Sandbox!`,
+          'success'
+        );
+        return;
+      }
+      window.location.assign(result.url);
+    } finally {
+      billingBusy = false;
+      renderAll();
+    }
+  });
+}
+
+async function handleOpenBillingPortal() {
+  await runAction(ACTIONS.MANAGE_BILLING, async () => {
+    billingBusy = true;
+    renderAll();
+    try {
+      const result = await openStripeCustomerPortal(supabase);
+      if (result.sandboxSimulated) {
+        showToast(
+          'Portal Stripe simulado no Sandbox. Conecte as Edge Functions do Supabase para abrir o Stripe Customer Portal real.',
+          'info'
+        );
+        return;
+      }
+      window.location.assign(result.url);
+    } finally {
+      billingBusy = false;
+      renderAll();
+    }
+  });
+}
+
+function checkCheckoutReturnParams() {
+  const url = new URL(window.location.href);
+  const checkoutParam = url.searchParams.get('checkout');
+  if (!checkoutParam) return;
+
+  url.searchParams.delete('checkout');
+  window.history.replaceState({}, '', url.toString());
+
+  if (checkoutParam === 'success') {
+    showToast('Pagamento confirmado no Stripe! Sincronizando status da assinatura...', 'success');
+  } else if (checkoutParam === 'canceled') {
+    showToast('Checkout do Stripe cancelado.', 'info');
   }
 }
 
 function bindEvents() {
-  document.getElementById('btn-role-owner')?.addEventListener('click', () => setRole(ROLES.OWNER));
-  document.getElementById('btn-role-client')?.addEventListener('click', () => setRole(ROLES.CLIENT));
+  // Top bar delegated events
+  document.getElementById('top-auth-controls')?.addEventListener('click', async (e) => {
+    const target = e.target;
 
-  document.getElementById('btn-share-link')?.addEventListener('click', () => {
-    openShareModal({
-      shopName: state.shop.name,
-      shareUrl: buildPublicShareUrl(),
-    });
+    if (target.closest('#btn-open-auth-modal')) {
+      openAuthModal({ mode: 'login', isSandbox: Boolean(supabase?.isSandbox) });
+      return;
+    }
+    if (target.closest('#btn-owner-logout')) {
+      await handleLogout();
+      return;
+    }
+    if (target.closest('#btn-role-owner')) {
+      setOwnerViewMode(ROLES.OWNER);
+      return;
+    }
+    if (target.closest('#btn-role-client')) {
+      setOwnerViewMode(ROLES.CLIENT);
+      return;
+    }
+    if (target.closest('#btn-go-my-shop')) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('slug');
+      cleanUrl.searchParams.delete('barbearia');
+      window.history.replaceState({}, '', cleanUrl.toString());
+      ownerPreviewingAsClient = false;
+      await reloadCurrentShop({ slug: null, ownerId: sessionUser?.id || null });
+      return;
+    }
+    if (target.closest('#btn-share-link')) {
+      openShareModal({
+        shopName: state.shop.name,
+        shareUrl: buildPublicShareUrl(),
+        isAuthenticatedOwner: isAuthenticatedShopOwner(),
+      });
+    }
   });
 
   // Avatar file input (shared by avatar camera button & customize tab button)
@@ -465,7 +839,10 @@ function bindEvents() {
     if (!btn) return;
     const nextTab = btn.dataset.tab;
     if (!nextTab) return;
-    if (role === ROLES.CLIENT && (nextTab === 'customize' || (nextTab === 'products' && !state.shop.showProducts))) {
+    if (
+      role === ROLES.CLIENT &&
+      (nextTab === 'customize' || (nextTab === 'products' && !state.shop.showProducts))
+    ) {
       return;
     }
     activeTab = nextTab;
@@ -487,11 +864,26 @@ function bindEvents() {
   });
 
   // Delegated clicks inside main content
-  document.querySelector('main')?.addEventListener('click', (e) => {
+  document.querySelector('main')?.addEventListener('click', async (e) => {
     const target = e.target;
 
+    if (target.closest('#btn-activate-sandbox')) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('sandbox', '1');
+      window.history.replaceState({}, '', url.toString());
+      resetSupabaseClientCache();
+      await bootstrapSupabaseApp();
+      showToast('Modo Sandbox Local ativado!', 'success');
+      return;
+    }
+
+    if (target.closest('#btn-empty-open-auth')) {
+      openAuthModal({ mode: 'signup', isSandbox: Boolean(supabase?.isSandbox) });
+      return;
+    }
+
     if (target.closest('#btn-toggle-queue-open') || target.closest('#btn-banner-reopen-queue')) {
-      handleToggleQueueOpen();
+      await handleToggleQueueOpen();
       return;
     }
 
@@ -501,18 +893,23 @@ function bindEvents() {
     }
 
     if (target.closest('#btn-customize-reset-avatar')) {
-      runAction(ACTIONS.UPDATE_SHOP, () => {
-        state.shop.avatarDataUrl = null;
-        persistAndRender();
+      await runAction(ACTIONS.UPDATE_SHOP, async () => {
+        await clearShopLogoInDb(supabase, state.shop.id);
+        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
         showToast('Ícone padrão restaurado.', 'info');
       });
       return;
     }
 
     if (target.closest('#btn-toggle-products-visibility')) {
-      runAction(ACTIONS.UPDATE_SHOP, () => {
+      await runAction(ACTIONS.UPDATE_SHOP, async () => {
         state.shop.showProducts = !state.shop.showProducts;
-        persistAndRender();
+        const ok = await saveState(state, supabase);
+        if (!ok) {
+          state.shop.showProducts = !state.shop.showProducts;
+          throw new Error('Falha ao atualizar exibição da aba Produtos.');
+        }
+        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
         showToast(
           state.shop.showProducts
             ? 'Aba Produtos agora está visível para clientes.'
@@ -527,9 +924,17 @@ function bindEvents() {
     if (swatchBtn) {
       const colorId = swatchBtn.dataset.accentColor;
       if (ACCENT_PALETTE[colorId]) {
-        runAction(ACTIONS.UPDATE_SHOP, () => {
+        await runAction(ACTIONS.UPDATE_SHOP, async () => {
+          const prevColor = state.shop.accentColor;
           state.shop.accentColor = colorId;
-          persistAndRender();
+          applyBrandTheme(colorId);
+          const ok = await saveState(state, supabase);
+          if (!ok) {
+            state.shop.accentColor = prevColor;
+            applyBrandTheme(prevColor);
+            throw new Error('Falha ao salvar cor da marca.');
+          }
+          await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
         });
       }
       return;
@@ -543,6 +948,7 @@ function bindEvents() {
         selectedCategory: selectedServiceCategory,
         role,
         isOpen: state.shop.isOpen,
+        subscriptionActive: isSubscriptionActive(state.shop),
       });
       return;
     }
@@ -554,18 +960,27 @@ function bindEvents() {
     const id = actionBtn.dataset.id;
 
     switch (action) {
+      case 'subscribe-monthly':
+        await handleStartSubscriptionCheckout('monthly');
+        break;
+      case 'subscribe-yearly':
+        await handleStartSubscriptionCheckout('yearly');
+        break;
+      case 'manage-billing':
+        await handleOpenBillingPortal();
+        break;
       case 'call-queue':
-        handleCallCustomer(id);
+        await handleCallCustomer(id);
         break;
       case 'complete-queue':
-        handleCompleteCustomer(id);
+        await handleCompleteCustomer(id);
         break;
       case 'remove-queue':
-        handleRemoveCustomer(id);
+        await handleRemoveCustomer(id);
         break;
       case 'quick-join-service': {
-        if (!state.shop.isOpen) {
-          showToast('A fila está fechada no momento.', 'warning');
+        if (!state.shop.isOpen || !isSubscriptionActive(state.shop)) {
+          showToast('A fila está indisponível para novas entradas no momento.', 'warning');
           return;
         }
         selectedQueueServiceId = id;
@@ -577,28 +992,28 @@ function bindEvents() {
         break;
       }
       case 'new-service':
-        runAction(ACTIONS.MANAGE_SERVICES, () => openServiceModal(null));
+        await runAction(ACTIONS.MANAGE_SERVICES, async () => openServiceModal(null));
         break;
       case 'edit-service':
-        runAction(ACTIONS.MANAGE_SERVICES, () => {
+        await runAction(ACTIONS.MANAGE_SERVICES, async () => {
           const srv = state.services.find((s) => s.id === id);
           if (srv) openServiceModal(srv);
         });
         break;
       case 'delete-service':
-        handleDeleteService(id);
+        await handleDeleteService(id);
         break;
       case 'new-product':
-        runAction(ACTIONS.MANAGE_PRODUCTS, () => openProductModal(null));
+        await runAction(ACTIONS.MANAGE_PRODUCTS, async () => openProductModal(null));
         break;
       case 'edit-product':
-        runAction(ACTIONS.MANAGE_PRODUCTS, () => {
+        await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
           const prd = state.products.find((p) => p.id === id);
           if (prd) openProductModal(prd);
         });
         break;
       case 'delete-product':
-        handleDeleteProduct(id);
+        await handleDeleteProduct(id);
         break;
       default:
         break;
@@ -606,19 +1021,28 @@ function bindEvents() {
   });
 
   // Customize form submission
-  document.getElementById('tab-panel-customize')?.addEventListener('submit', (e) => {
+  document.getElementById('tab-panel-customize')?.addEventListener('submit', async (e) => {
     if (e.target.getAttribute?.('id') === 'customize-shop-form') {
       e.preventDefault();
-      handleCustomizeFormSubmit(e.target);
+      await handleCustomizeFormSubmit(e.target);
     }
   });
 
   // Modal interactions
   const modalBackdrop = document.getElementById('modal-backdrop');
-  modalBackdrop?.addEventListener('click', (e) => {
+  modalBackdrop?.addEventListener('click', async (e) => {
     if (e.target === modalBackdrop || e.target.closest('[data-modal-close]')) {
       pendingConfirmHandler = null;
       closeModal();
+      return;
+    }
+
+    const authSwitchBtn = e.target.closest('button[data-auth-switch]');
+    if (authSwitchBtn) {
+      openAuthModal({
+        mode: authSwitchBtn.dataset.authSwitch || 'login',
+        isSandbox: Boolean(supabase?.isSandbox),
+      });
       return;
     }
 
@@ -626,7 +1050,7 @@ function bindEvents() {
       if (typeof pendingConfirmHandler === 'function') {
         const handler = pendingConfirmHandler;
         pendingConfirmHandler = null;
-        handler();
+        await handler();
       }
       return;
     }
@@ -653,18 +1077,21 @@ function bindEvents() {
 
     if (e.target.closest('#btn-preview-client-mode')) {
       closeModal();
-      setRole(ROLES.CLIENT);
+      setOwnerViewMode(ROLES.CLIENT);
     }
   });
 
-  modalBackdrop?.addEventListener('submit', (e) => {
+  modalBackdrop?.addEventListener('submit', async (e) => {
     const formId = e.target.getAttribute?.('id');
-    if (formId === 'modal-service-form') {
+    if (formId === 'modal-auth-form') {
       e.preventDefault();
-      handleSaveServiceForm(e.target);
+      await handleAuthFormSubmit(e.target);
+    } else if (formId === 'modal-service-form') {
+      e.preventDefault();
+      await handleSaveServiceForm(e.target);
     } else if (formId === 'modal-product-form') {
       e.preventDefault();
-      handleSaveProductForm(e.target);
+      await handleSaveProductForm(e.target);
     }
   });
 
@@ -676,9 +1103,36 @@ function bindEvents() {
   });
 }
 
-function init() {
-  renderAll();
+async function bootstrapSupabaseApp() {
+  const allowSandbox = isSandboxRequested();
+  supabase = getSupabaseClient({ allowSandbox });
+
+  if (!supabase && !isSupabaseConfigured()) {
+    hasLoadedShop = false;
+    renderTopAuthControls({
+      role: ROLES.CLIENT,
+      isAuthenticatedOwner: false,
+      sessionUser: null,
+      hasShop: false,
+    });
+    renderAppStateScreen({ mode: 'unconfigured' });
+    return;
+  }
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  sessionUser = sessionData?.session?.user || null;
+
+  supabase.auth.onAuthStateChange((_event, nextSession) => {
+    sessionUser = nextSession?.user || null;
+  });
+
+  await reloadCurrentShop();
+  checkCheckoutReturnParams();
+}
+
+async function init() {
   bindEvents();
+  await bootstrapSupabaseApp();
   setInterval(refreshLiveEstimates, 15_000);
 }
 
