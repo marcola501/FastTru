@@ -1,7 +1,8 @@
 import Stripe from 'npm:stripe@^16.12.0';
 import { createClient } from 'npm:@supabase/supabase-js@^2.46.1';
-import { jsonResponse } from '../_shared/cors.ts';
+import { jsonResponse, logEdgeEvent, sanitizeLogMessage } from '../_shared/cors.ts';
 
+const FN_NAME = 'stripe-webhook' as const;
 const cryptoProvider = Stripe.createSubtleCryptoProvider();
 
 function resolvePlanFromSubscription(
@@ -30,12 +31,17 @@ function unixToIso(seconds?: number | null): string | null {
 
 Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, req);
   }
 
   const signature = req.headers.get('stripe-signature');
   if (!signature) {
-    return jsonResponse({ error: 'Cabeçalho stripe-signature ausente.' }, 400);
+    logEdgeEvent('warn', {
+      fn: FN_NAME,
+      status: 400,
+      message: 'Cabeçalho stripe-signature ausente na requisição do webhook.',
+    });
+    return jsonResponse({ error: 'Cabeçalho stripe-signature ausente.' }, 400, req);
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -46,7 +52,12 @@ Deno.serve(async (req: Request) => {
   const yearlyPriceId = Deno.env.get('STRIPE_PRICE_ID_YEARLY');
 
   if (!supabaseUrl || !supabaseServiceRoleKey || !stripeSecretKey || !webhookSecret) {
-    return jsonResponse({ error: 'Configuração de secrets do Webhook incompleta.' }, 500);
+    logEdgeEvent('error', {
+      fn: FN_NAME,
+      status: 500,
+      message: 'Configuração de secrets do Webhook incompleta no servidor.',
+    });
+    return jsonResponse({ error: 'Configuração de secrets do Webhook incompleta.' }, 500, req);
   }
 
   const stripe = new Stripe(stripeSecretKey, {
@@ -66,17 +77,28 @@ Deno.serve(async (req: Request) => {
       cryptoProvider
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Assinatura de webhook inválida.';
-    return jsonResponse({ error: `Webhook signature verification failed: ${msg}` }, 400);
+    const safeMsg = sanitizeLogMessage(
+      err instanceof Error ? err.message : 'Assinatura de webhook inválida.'
+    );
+    logEdgeEvent('warn', {
+      fn: FN_NAME,
+      status: 400,
+      message: `Falha na verificação HMAC do webhook: ${safeMsg}`,
+    });
+    return jsonResponse({ error: `Webhook signature verification failed: ${safeMsg}` }, 400, req);
   }
 
   const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey);
 
   try {
+    let targetBarbershopId: string | undefined;
+
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object as Stripe.Checkout.Session;
-        const barbershopId = session.metadata?.barbershop_id || session.client_reference_id;
+        const barbershopId =
+          session.metadata?.barbershop_id || session.client_reference_id || undefined;
+        targetBarbershopId = barbershopId;
         const customerId =
           typeof session.customer === 'string' ? session.customer : session.customer?.id || null;
         const subscriptionId =
@@ -111,19 +133,25 @@ Deno.serve(async (req: Request) => {
         }
 
         if (barbershopId) {
-          await supabaseAdmin.from('barbershops').update(updatePayload).eq('id', barbershopId);
+          const { error } = await supabaseAdmin
+            .from('barbershops')
+            .update(updatePayload)
+            .eq('id', barbershopId);
+          if (error) throw error;
         } else if (customerId) {
-          await supabaseAdmin
+          const { error } = await supabaseAdmin
             .from('barbershops')
             .update(updatePayload)
             .eq('stripe_customer_id', customerId);
+          if (error) throw error;
         }
         break;
       }
 
       case 'customer.subscription.updated': {
         const subscription = event.data.object as Stripe.Subscription;
-        const barbershopId = subscription.metadata?.barbershop_id;
+        const barbershopId = subscription.metadata?.barbershop_id || undefined;
+        targetBarbershopId = barbershopId;
         const customerId =
           typeof subscription.customer === 'string'
             ? subscription.customer
@@ -143,19 +171,25 @@ Deno.serve(async (req: Request) => {
         }
 
         if (barbershopId) {
-          await supabaseAdmin.from('barbershops').update(updatePayload).eq('id', barbershopId);
+          const { error } = await supabaseAdmin
+            .from('barbershops')
+            .update(updatePayload)
+            .eq('id', barbershopId);
+          if (error) throw error;
         } else if (customerId) {
-          await supabaseAdmin
+          const { error } = await supabaseAdmin
             .from('barbershops')
             .update(updatePayload)
             .eq('stripe_customer_id', customerId);
+          if (error) throw error;
         }
         break;
       }
 
       case 'customer.subscription.deleted': {
         const subscription = event.data.object as Stripe.Subscription;
-        const barbershopId = subscription.metadata?.barbershop_id;
+        const barbershopId = subscription.metadata?.barbershop_id || undefined;
+        targetBarbershopId = barbershopId;
         const customerId =
           typeof subscription.customer === 'string'
             ? subscription.customer
@@ -168,12 +202,17 @@ Deno.serve(async (req: Request) => {
         };
 
         if (barbershopId) {
-          await supabaseAdmin.from('barbershops').update(updatePayload).eq('id', barbershopId);
+          const { error } = await supabaseAdmin
+            .from('barbershops')
+            .update(updatePayload)
+            .eq('id', barbershopId);
+          if (error) throw error;
         } else if (customerId) {
-          await supabaseAdmin
+          const { error } = await supabaseAdmin
             .from('barbershops')
             .update(updatePayload)
             .eq('stripe_customer_id', customerId);
+          if (error) throw error;
         }
         break;
       }
@@ -184,10 +223,11 @@ Deno.serve(async (req: Request) => {
           typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id || null;
 
         if (customerId) {
-          await supabaseAdmin
+          const { error } = await supabaseAdmin
             .from('barbershops')
             .update({ subscription_status: 'past_due' })
             .eq('stripe_customer_id', customerId);
+          if (error) throw error;
         }
         break;
       }
@@ -196,9 +236,27 @@ Deno.serve(async (req: Request) => {
         break;
     }
 
-    return jsonResponse({ received: true, type: event.type });
+    logEdgeEvent('info', {
+      fn: FN_NAME,
+      status: 200,
+      stripeEventId: event.id,
+      stripeEventType: event.type,
+      barbershopId: targetBarbershopId,
+      message: 'Evento Stripe processado com sucesso.',
+    });
+
+    return jsonResponse({ received: true, type: event.type }, 200, req);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Erro interno ao processar webhook.';
-    return jsonResponse({ error: message }, 500);
+    const safeMsg = sanitizeLogMessage(
+      err instanceof Error ? err.message : 'Erro interno ao processar webhook.'
+    );
+    logEdgeEvent('error', {
+      fn: FN_NAME,
+      status: 500,
+      stripeEventId: event.id,
+      stripeEventType: event.type,
+      message: safeMsg,
+    });
+    return jsonResponse({ error: safeMsg }, 500, req);
   }
 });

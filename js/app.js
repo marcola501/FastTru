@@ -3,7 +3,7 @@ import {
   openStripeCustomerPortal,
   startStripeCheckout,
 } from './billing.js';
-import { isSupabaseConfigured } from './config.js';
+import { getSupabaseConfig, isSupabaseConfigured, resolveSiteUrl } from './config.js';
 import { ACCENT_PALETTE, createDefaultState } from './constants.js';
 import { processAvatarBlob } from './imageUtils.js';
 import { computeQueueSchedule, slugify } from './queueAlgorithm.js';
@@ -74,6 +74,9 @@ let billingBusy = false;
 let cleanupRealtime = null;
 let currentRealtimeShopId = null;
 let realtimeRefreshTimer = null;
+let lastRealtimeStatus = 'CLOSED';
+let isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+let needsRealtimeResync = false;
 
 function extractRequestedSlug() {
   const pathMatch = window.location.pathname.match(/^\/b\/([a-z0-9-]+)\/?$/i);
@@ -120,9 +123,20 @@ function computeEffectiveRole() {
 }
 
 function buildPublicShareUrl() {
-  const url = new URL(window.location.origin + window.location.pathname);
-  if (!window.location.pathname.startsWith('/b/')) {
-    url.searchParams.set('slug', slugify(state.shop.slug || state.shop.name));
+  const cleanSlug = slugify(state.shop.slug || state.shop.name);
+  const { siteUrl } = getSupabaseConfig();
+  const isLocalStaticServer =
+    !siteUrl &&
+    typeof window !== 'undefined' &&
+    /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname) &&
+    !window.location.pathname.startsWith('/b/');
+
+  const url = isLocalStaticServer
+    ? new URL(resolveSiteUrl('/'))
+    : new URL(resolveSiteUrl(`/b/${encodeURIComponent(cleanSlug)}`));
+
+  if (isLocalStaticServer) {
+    url.searchParams.set('slug', cleanSlug);
   }
   if (supabase?.isSandbox) {
     url.searchParams.set('sandbox', '1');
@@ -165,10 +179,18 @@ function renderAll() {
     return;
   }
 
-  renderAppStateScreen({ mode: null });
-
   const now = Date.now();
   const subActive = isSubscriptionActive(state.shop, now);
+
+  // RF15: Public Client Page shows a neutral unavailable screen without exposing owner billing details
+  if (role === ROLES.CLIENT && !subActive) {
+    renderSubscriptionGateBanner({ shop: state.shop, role, billingBusy });
+    renderAppStateScreen({ mode: 'unavailable', shopName: state.shop.name });
+    return;
+  }
+
+  renderAppStateScreen({ mode: null });
+
   const schedule = computeQueueSchedule(state.queue, state.shop.barbersCount, now);
 
   if (!selectedQueueServiceId || !state.services.some((s) => s.id === selectedQueueServiceId)) {
@@ -212,6 +234,9 @@ function refreshLiveEstimates() {
   if (!hasLoadedShop) return;
   const now = Date.now();
   const subActive = isSubscriptionActive(state.shop, now);
+  if (role === ROLES.CLIENT && !subActive) {
+    return;
+  }
   const schedule = computeQueueSchedule(state.queue, state.shop.barbersCount, now);
 
   renderShopHeader({ shop: state.shop, schedule, role });
@@ -233,7 +258,8 @@ function attachRealtimeForCurrentShop() {
     cleanupRealtime?.();
     cleanupRealtime = null;
     currentRealtimeShopId = null;
-    renderRealtimeStatus('CLOSED');
+    lastRealtimeStatus = 'CLOSED';
+    renderRealtimeStatus('CLOSED', { isOnline: isBrowserOnline });
     return;
   }
 
@@ -254,7 +280,21 @@ function attachRealtimeForCurrentShop() {
   cleanupRealtime = subscribeToBarbershopRealtime(supabase, currentRealtimeShopId, {
     onBarbershopChange: scheduleRealtimeReload,
     onQueueChange: scheduleRealtimeReload,
-    onStatusChange: (status) => renderRealtimeStatus(status),
+    onStatusChange: (status) => {
+      lastRealtimeStatus = status;
+      renderRealtimeStatus(status, { isOnline: isBrowserOnline });
+
+      if (
+        status === 'RECONNECTING' ||
+        status === 'CHANNEL_ERROR' ||
+        status === 'TIMED_OUT'
+      ) {
+        needsRealtimeResync = true;
+      } else if (status === 'SUBSCRIBED' && needsRealtimeResync) {
+        needsRealtimeResync = false;
+        scheduleRealtimeReload();
+      }
+    },
   });
 }
 
@@ -304,8 +344,12 @@ async function reloadCurrentShop({
     renderAll();
     attachRealtimeForCurrentShop();
   } catch (err) {
+    needsRealtimeResync = true;
+    if (!hasLoadedShop) {
+      renderAppStateScreen({ mode: 'network_error' });
+    }
     if (!silent) {
-      showToast(err?.message || 'Erro ao carregar dados da barbearia no Supabase.', 'error');
+      showToast(err?.message || 'Erro ao sincronizar dados da barbearia.', 'error');
     }
   }
 }
@@ -385,8 +429,11 @@ async function handleAuthFormSubmit(form) {
       activeTab = 'customize';
       closeModal();
 
-      // Clear ?slug= from URL if navigating to newly created owner shop
+      // Clear /b/:slug or ?slug= from URL if navigating to newly created owner shop
       const cleanUrl = new URL(window.location.href);
+      if (cleanUrl.pathname.startsWith('/b/')) {
+        cleanUrl.pathname = '/';
+      }
       cleanUrl.searchParams.delete('slug');
       cleanUrl.searchParams.delete('barbearia');
       window.history.replaceState({}, '', cleanUrl.toString());
@@ -427,6 +474,9 @@ async function handleAuthFormSubmit(form) {
     closeModal();
 
     const cleanUrl = new URL(window.location.href);
+    if (cleanUrl.pathname.startsWith('/b/')) {
+      cleanUrl.pathname = '/';
+    }
     cleanUrl.searchParams.delete('slug');
     cleanUrl.searchParams.delete('barbearia');
     window.history.replaceState({}, '', cleanUrl.toString());
@@ -803,6 +853,9 @@ function bindEvents() {
     }
     if (target.closest('#btn-go-my-shop')) {
       const cleanUrl = new URL(window.location.href);
+      if (cleanUrl.pathname.startsWith('/b/')) {
+        cleanUrl.pathname = '/';
+      }
       cleanUrl.searchParams.delete('slug');
       cleanUrl.searchParams.delete('barbearia');
       window.history.replaceState({}, '', cleanUrl.toString());
@@ -879,6 +932,11 @@ function bindEvents() {
 
     if (target.closest('#btn-empty-open-auth')) {
       openAuthModal({ mode: 'signup', isSandbox: Boolean(supabase?.isSandbox) });
+      return;
+    }
+
+    if (target.closest('#btn-retry-connection')) {
+      await reloadCurrentShop({ barbershopId: state?.shop?.id || null });
       return;
     }
 
@@ -1099,6 +1157,22 @@ function bindEvents() {
     if (e.key === 'Escape') {
       pendingConfirmHandler = null;
       closeModal();
+    }
+  });
+
+  window.addEventListener('offline', () => {
+    isBrowserOnline = false;
+    needsRealtimeResync = true;
+    renderRealtimeStatus(lastRealtimeStatus, { isOnline: false });
+  });
+
+  window.addEventListener('online', async () => {
+    isBrowserOnline = true;
+    renderRealtimeStatus(lastRealtimeStatus, { isOnline: true });
+    if (supabase) {
+      needsRealtimeResync = false;
+      currentRealtimeShopId = null;
+      await reloadCurrentShop({ barbershopId: hasLoadedShop ? state?.shop?.id : null, silent: true });
     }
   });
 }

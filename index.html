@@ -23,8 +23,8 @@
     />
 
     <!-- Local Tailwind-compatible CSS & Theme Styles -->
-    <link rel="stylesheet" href="./css/tailwind.css" />
-    <link rel="stylesheet" href="./css/styles.css" />
+    <link rel="stylesheet" href="/css/tailwind.css" />
+    <link rel="stylesheet" href="/css/styles.css" />
   </head>
   <body class="min-h-screen font-sans text-zinc-100 selection:bg-brand/30 selection:text-white">
     <!-- Top Control Bar -->
@@ -196,7 +196,8 @@
                       name="customerName"
                       type="text"
                       required
-                      maxlength="60"
+                      minlength="2"
+                      maxlength="48"
                       placeholder="Ex: João Pedro"
                       class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 transition focus:border-brand focus:outline-none"
                     />
@@ -229,7 +230,7 @@
                     id="queue-customer-notes"
                     name="notes"
                     type="text"
-                    maxlength="120"
+                    maxlength="80"
                     placeholder="Ex: Degradê baixo, manter volume em cima"
                     class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 transition focus:border-brand focus:outline-none"
                   />
@@ -291,6 +292,6 @@
       aria-live="polite"
     ></div>
 
-    <script type="module" src="./js/app.js"></script>
+    <script type="module" src="/js/app.js"></script>
   </body>
 </html>

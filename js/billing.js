@@ -1,5 +1,7 @@
+import { resolveSiteUrl } from './config.js';
+
 /**
- * Billing status evaluation and Stripe Edge Functions client (RF13).
+ * Billing status evaluation and Stripe Edge Functions client (RF13 / RF16).
  */
 
 export function isSubscriptionActive(shop, now = Date.now()) {
@@ -82,14 +84,20 @@ export function getSubscriptionDisplay(shop, now = Date.now()) {
   };
 }
 
+function getDefaultBillingReturnUrl() {
+  if (typeof window !== 'undefined' && window.location?.pathname) {
+    return resolveSiteUrl(window.location.pathname + window.location.search);
+  }
+  return resolveSiteUrl('/');
+}
+
 export async function startStripeCheckout(supabase, { plan = 'monthly', returnUrl } = {}) {
   if (!supabase?.functions?.invoke) {
     throw new Error('Cliente Supabase não inicializado para iniciar checkout.');
   }
 
   const normalizedPlan = plan === 'yearly' ? 'yearly' : 'monthly';
-  const fallbackReturnUrl =
-    returnUrl || (typeof window !== 'undefined' ? window.location.href : undefined);
+  const fallbackReturnUrl = returnUrl || getDefaultBillingReturnUrl();
 
   const { data, error } = await supabase.functions.invoke('create-checkout-session', {
     body: {
@@ -114,8 +122,7 @@ export async function openStripeCustomerPortal(supabase, { returnUrl } = {}) {
     throw new Error('Cliente Supabase não inicializado para abrir o portal de assinatura.');
   }
 
-  const fallbackReturnUrl =
-    returnUrl || (typeof window !== 'undefined' ? window.location.href : undefined);
+  const fallbackReturnUrl = returnUrl || getDefaultBillingReturnUrl();
 
   const { data, error } = await supabase.functions.invoke('create-portal-session', {
     body: {

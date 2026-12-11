@@ -282,6 +282,7 @@ svg {
 .bg-rose-500 { background-color: #f43f5e; }
 .bg-rose-500\/10 { background-color: rgba(244, 63, 94, 0.1); }
 .bg-rose-500\/15 { background-color: rgba(244, 63, 94, 0.15); }
+.bg-amber-400 { background-color: #fbbf24; }
 .bg-amber-500\/10 { background-color: rgba(245, 158, 11, 0.1); }
 .bg-amber-500\/15 { background-color: rgba(245, 158, 11, 0.15); }
 

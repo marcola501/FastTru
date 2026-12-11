@@ -1,8 +1,8 @@
 /**
- * Public front-end configuration for BarberQueue (Etapa 2).
+ * Public front-end configuration for BarberQueue (Etapa 2 & Etapa 3).
  *
- * SECURITY (RNF08): Only public values (SUPABASE_URL and SUPABASE_ANON_KEY) belong here.
- * NEVER place service-role keys, Stripe secret keys, or webhook secrets in front-end files.
+ * SECURITY (RNF08 / RNF12): Only public values (SUPABASE_URL, SUPABASE_ANON_KEY, SITE_URL)
+ * belong here. NEVER place service-role keys, Stripe secret keys, or webhook secrets in front-end files.
  */
 
 const DEFAULT_PUBLIC_CONFIG = Object.freeze({
@@ -11,6 +11,9 @@ const DEFAULT_PUBLIC_CONFIG = Object.freeze({
   supabaseAnonKey:
     'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imdzb2p4dWNhcXFtdmFjZmZqdnZkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MjY5MjYsImV4cCI6MjExMjUwMjkyNn0.hicVmNZzfgkGzNGv2zQTp267V9zNSLL-aNIel8xD35M',
   storageBucket: 'shop-logos',
+  // Optional canonical SITE_URL override (e.g. 'https://barberqueue.web.app').
+  // When empty, automatically resolves from window.location.origin (works on localhost & production domain).
+  siteUrl: '',
 });
 
 export function getSupabaseConfig() {
@@ -21,6 +24,9 @@ export function getSupabaseConfig() {
       ? window.__BARBERQUEUE_CONFIG__
       : {};
 
+  const envSiteUrl =
+    typeof process !== 'undefined' && process?.env?.SITE_URL ? process.env.SITE_URL : '';
+
   const supabaseUrl = String(runtime.supabaseUrl ?? DEFAULT_PUBLIC_CONFIG.supabaseUrl)
     .trim()
     .replace(/\/+$/, '');
@@ -29,12 +35,40 @@ export function getSupabaseConfig() {
   ).trim();
   const storageBucket =
     String(runtime.storageBucket ?? DEFAULT_PUBLIC_CONFIG.storageBucket).trim() || 'shop-logos';
+  const siteUrl = String(runtime.siteUrl ?? (envSiteUrl || DEFAULT_PUBLIC_CONFIG.siteUrl))
+    .trim()
+    .replace(/\/+$/, '');
 
   return {
     supabaseUrl,
     supabaseAnonKey,
     storageBucket,
+    siteUrl,
   };
+}
+
+/**
+ * Resolves centralized SITE_URL for Supabase Auth redirects, Stripe Checkout/Portal returns,
+ * and public share links across both localhost and production Hosting (RF16).
+ */
+export function resolveSiteUrl(pathname = '') {
+  const { siteUrl } = getSupabaseConfig();
+  let base = siteUrl;
+
+  if (!base) {
+    if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+      base = window.location.origin;
+    } else {
+      base = 'http://localhost:8765';
+    }
+  }
+
+  const cleanBase = String(base).replace(/\/+$/, '');
+  if (!pathname) {
+    return cleanBase;
+  }
+  const cleanPath = String(pathname).startsWith('/') ? pathname : `/${pathname}`;
+  return `${cleanBase}${cleanPath}`;
 }
 
 export function isSupabaseConfigured(config = getSupabaseConfig()) {

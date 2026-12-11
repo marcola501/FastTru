@@ -1,14 +1,23 @@
 import Stripe from 'npm:stripe@^16.12.0';
 import { createClient } from 'npm:@supabase/supabase-js@^2.46.1';
-import { corsHeaders, jsonResponse, resolveSafeReturnUrl } from '../_shared/cors.ts';
+import {
+  handleCorsPreflightOrReject,
+  jsonResponse,
+  logEdgeEvent,
+  resolveSafeReturnUrl,
+  sanitizeLogMessage,
+} from '../_shared/cors.ts';
+
+const FN_NAME = 'create-checkout-session' as const;
 
 Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+  const corsIntercept = handleCorsPreflightOrReject(req);
+  if (corsIntercept) {
+    return corsIntercept;
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, req);
   }
 
   try {
@@ -20,12 +29,22 @@ Deno.serve(async (req: Request) => {
     const yearlyPriceId = Deno.env.get('STRIPE_PRICE_ID_YEARLY');
 
     if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceRoleKey || !stripeSecretKey) {
-      return jsonResponse({ error: 'Variáveis de ambiente do servidor incompletas.' }, 500);
+      logEdgeEvent('error', {
+        fn: FN_NAME,
+        status: 500,
+        message: 'Variáveis obrigatórias do servidor ausentes nos Secrets.',
+      });
+      return jsonResponse({ error: 'Variáveis de ambiente do servidor incompletas.' }, 500, req);
     }
 
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
-      return jsonResponse({ error: 'Autenticação obrigatória.' }, 401);
+      logEdgeEvent('warn', {
+        fn: FN_NAME,
+        status: 401,
+        message: 'Cabeçalho Authorization ausente.',
+      });
+      return jsonResponse({ error: 'Autenticação obrigatória.' }, 401, req);
     }
 
     const supabaseUser = createClient(supabaseUrl, supabaseAnonKey, {
@@ -38,7 +57,12 @@ Deno.serve(async (req: Request) => {
     } = await supabaseUser.auth.getUser();
 
     if (authError || !user) {
-      return jsonResponse({ error: 'Sessão inválida ou expirada.' }, 401);
+      logEdgeEvent('warn', {
+        fn: FN_NAME,
+        status: 401,
+        message: 'Sessão de usuário inválida ou expirada.',
+      });
+      return jsonResponse({ error: 'Sessão inválida ou expirada.' }, 401, req);
     }
 
     const payload = await req.json().catch(() => ({}));
@@ -46,14 +70,16 @@ Deno.serve(async (req: Request) => {
     const priceId = plan === 'yearly' ? yearlyPriceId : monthlyPriceId;
 
     if (!priceId) {
+      const missingKey = plan === 'yearly' ? 'STRIPE_PRICE_ID_YEARLY' : 'STRIPE_PRICE_ID_MONTHLY';
+      logEdgeEvent('error', {
+        fn: FN_NAME,
+        status: 500,
+        message: `${missingKey} não configurado nos Secrets.`,
+      });
       return jsonResponse(
-        {
-          error:
-            plan === 'yearly'
-              ? 'STRIPE_PRICE_ID_YEARLY não configurado nos Secrets do Supabase.'
-              : 'STRIPE_PRICE_ID_MONTHLY não configurado nos Secrets do Supabase.',
-        },
-        500
+        { error: `${missingKey} não configurado nos Secrets do Supabase.` },
+        500,
+        req
       );
     }
 
@@ -65,7 +91,12 @@ Deno.serve(async (req: Request) => {
       .single();
 
     if (shopError || !shop) {
-      return jsonResponse({ error: 'Barbearia não encontrada para este proprietário.' }, 404);
+      logEdgeEvent('warn', {
+        fn: FN_NAME,
+        status: 404,
+        message: 'Barbearia não encontrada para o proprietário autenticado.',
+      });
+      return jsonResponse({ error: 'Barbearia não encontrada para este proprietário.' }, 404, req);
     }
 
     const stripe = new Stripe(stripeSecretKey, {
@@ -120,9 +151,23 @@ Deno.serve(async (req: Request) => {
       },
     });
 
-    return jsonResponse({ url: session.url, sessionId: session.id });
+    logEdgeEvent('info', {
+      fn: FN_NAME,
+      status: 200,
+      barbershopId: shop.id,
+      message: `Sessão de checkout (${plan}) criada com sucesso.`,
+    });
+
+    return jsonResponse({ url: session.url, sessionId: session.id }, 200, req);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Falha ao criar sessão de checkout.';
-    return jsonResponse({ error: message }, 500);
+    const safeMsg = sanitizeLogMessage(
+      err instanceof Error ? err.message : 'Falha ao criar sessão de checkout.'
+    );
+    logEdgeEvent('error', {
+      fn: FN_NAME,
+      status: 500,
+      message: safeMsg,
+    });
+    return jsonResponse({ error: safeMsg }, 500, req);
   }
 });

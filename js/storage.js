@@ -391,14 +391,40 @@ export async function deleteProductInDb(supabase, productId) {
   if (error) throw error;
 }
 
+export function sanitizeQueueText(raw) {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u001F\u007F<>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function validateAndSanitizeQueueEntry({ customerName, notes }) {
+  const cleanName = sanitizeQueueText(customerName);
+  const cleanNotes = sanitizeQueueText(notes);
+
+  if (cleanName.length < 2 || cleanName.length > 48) {
+    throw new Error('Informe um nome válido entre 2 e 48 caracteres.');
+  }
+  if (cleanNotes.length > 80) {
+    throw new Error('A observação deve ter no máximo 80 caracteres.');
+  }
+
+  return {
+    clientName: cleanName,
+    note: cleanNotes,
+  };
+}
+
 export async function joinQueueInDb(supabase, { barbershopId, customerName, serviceId, notes }) {
+  const { clientName, note } = validateAndSanitizeQueueEntry({ customerName, notes });
+
   const { data, error } = await supabase
     .from('queue_entries')
     .insert({
       barbershop_id: barbershopId,
-      client_name: String(customerName || '').trim(),
+      client_name: clientName,
       service_id: serviceId,
-      note: String(notes || '').trim(),
+      note,
       status: 'waiting',
     })
     .select('*')

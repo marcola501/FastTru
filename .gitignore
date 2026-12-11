@@ -1,0 +1,14 @@
+# Variáveis de ambiente e segredos locais (RNF08 / RNF12)
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.env.*
+supabase/.temp/
+
+# Dependências e artefatos locais
+node_modules/
+.firebase/
+firebase-debug.log*
+npm-debug.log*
+.DS_Store

@@ -17,11 +17,12 @@ Micro SaaS para gestão de fila de atendimento por ordem de chegada (**FIFO**) c
 - `js/queueAlgorithm.js` — Algoritmo determinístico **$M/D/k$** (`computeQueueSchedule`, `previewNewEntry`).
 - `js/imageUtils.js` — Recorte centralizado 1:1 e redimensionamento `256x256` JPEG (`Blob`) antes do upload ao bucket `shop-logos`.
 - `js/ui.js` / `js/app.js` — Renderização com escape contra XSS (`escapeHtml`), login/cadastro do dono, seção **Assinatura & Plano**, Página Pública (`?slug=<slug>` ou `/b/:slug`) e atualização automática.
-- `supabase/migrations/0001_barberqueue_schema.sql` — Schema Postgres, índices, RLS em 100% das tabelas, trigger de bloqueio de colunas de cobrança, publicação Realtime e bucket `shop-logos`.
+- `supabase/migrations/` — Schema Postgres (`0001`), hardening de funções `SECURITY DEFINER` (`0002`), proteção anti-spam/rate-limit na fila pública (`0003`) e consolidação de índices/RLS (`0004`).
 - `supabase/functions/create-checkout-session/index.ts` — Edge Function autenticada para criar sessão de assinatura no Stripe Checkout (`monthly` / `yearly`).
 - `supabase/functions/create-portal-session/index.ts` — Edge Function autenticada para abrir o Stripe Customer Portal.
-- `supabase/functions/stripe-webhook/index.ts` — Edge Function de Webhook do Stripe com validação criptográfica obrigatória de `stripe-signature` (`constructEventAsync`) e atualização via `SUPABASE_SERVICE_ROLE_KEY`.
-- `tests/core.test.mjs` & `tests/etapa2.test.mjs` — Suíte de 17 testes automatizados (M/D/k, RBAC, Billing, RLS, auditoria SQL/Webhook e varredura de segredos).
+- `supabase/functions/stripe-webhook/index.ts` — Edge Function de Webhook do Stripe com validação criptográfica obrigatória de `stripe-signature` (`constructEventAsync`), logs estruturados seguros e atualização via `SUPABASE_SERVICE_ROLE_KEY`.
+- `firebase.json` & `DEPLOY_CHECKLIST.md` — Configuração de deploy no **Firebase Hosting (Google Cloud)** com rewrite `/b/:slug`, cabeçalhos HTTP de segurança e checklist de Go-Live.
+- `tests/core.test.mjs`, `tests/etapa2.test.mjs` & `tests/e2e.etapa3.test.mjs` — Suíte de 22 testes automatizados e E2E (M/D/k, RBAC, Billing, RLS, Anti-Spam, Fallbacks, CORS, Logs Seguros e varredura de segredos).
 
 ---
 
@@ -31,22 +32,21 @@ Micro SaaS para gestão de fila de atendimento por ordem de chegada (**FIFO**) c
    ```bash
    python3 -m http.server 8765 --bind 127.0.0.1
    ```
-2. Para conectar ao seu projeto Supabase real, preencha `supabaseUrl` e `supabaseAnonKey` em [`js/config.js`](js/config.js) (ou injete `window.__BARBERQUEUE_CONFIG__`).
-3. Para testar localmente sem credenciais remotas (emulando Auth, RLS, Realtime e Stripe Test Mode), acesse `http://127.0.0.1:8765/?sandbox=1`.
-4. Para acessar a **Página Pública do Cliente (Somente Leitura)** sem login, use `?slug=<slug-da-barbearia>` (ou `/b/<slug>` com rewrite para `index.html`).
+2. Para conectar ao seu projeto Supabase real, preencha `supabaseUrl`, `supabaseAnonKey` e opcionalmente `siteUrl` em [`js/config.js`](js/config.js) (ou injete `window.__BARBERQUEUE_CONFIG__`).
+3. Para testar localmente sem credenciais remotas (emulando Auth, RLS, Anti-Spam, Realtime e Stripe Test Mode), acesse `http://127.0.0.1:8765/?sandbox=1`.
+4. Para acessar a **Página Pública do Cliente (Somente Leitura)** sem login, use `?slug=<slug-da-barbearia>` (ou `/b/<slug>` no Firebase Hosting).
 
-### Rodar Testes Automatizados
+### Rodar Testes Automatizados e E2E
 
 ```bash
-node --test tests/core.test.mjs tests/etapa2.test.mjs
+node --test tests/core.test.mjs tests/etapa2.test.mjs tests/e2e.etapa3.test.mjs
 ```
 
 ---
 
-## Checklist de Deploy — Supabase + Stripe (Modo Sandbox / Test Mode)
+## Checklist Rápido de Deploy (veja [`DEPLOY_CHECKLIST.md`](DEPLOY_CHECKLIST.md) completo)
 
 ### 1. Banco de Dados, Storage e Realtime
-Execute [`supabase/migrations/0001_barberqueue_schema.sql`](supabase/migrations/0001_barberqueue_schema.sql) no SQL Editor do Supabase ou via CLI:
 ```bash
 supabase db push
 ```
@@ -54,17 +54,18 @@ supabase db push
 ### 2. Variáveis Públicas (Front-end — `js/config.js`)
 - `supabaseUrl`: `https://<PROJECT_REF>.supabase.co`
 - `supabaseAnonKey`: `<SUPABASE_PUBLIC_ANON_KEY>`
+- `siteUrl`: `https://<SEU_PROJETO>.web.app` (vazio em dev usa `window.location.origin`)
 
 ### 3. Secrets das Supabase Edge Functions (Backend)
 Configure os secrets no Supabase (nunca no front-end):
 ```bash
 supabase secrets set \
-  STRIPE_SECRET_KEY=<SUA_CHAVE_SECRETA_STRIPE_TEST> \
+  SITE_URL=https://<SEU_PROJETO>.web.app \
+  ALLOW_LOCALHOST_CORS=false \
+  STRIPE_SECRET_KEY=<SUA_CHAVE_SECRETA_STRIPE> \
   STRIPE_WEBHOOK_SECRET=<SEU_SIGNING_SECRET_WEBHOOK_STRIPE> \
   STRIPE_PRICE_ID_MONTHLY=price_xxxxxxxxxxxxxxxx \
-  STRIPE_PRICE_ID_YEARLY=price_yyyyyyyyyyyyyyyy \
-  PUBLIC_APP_URL=https://seu-dominio.com \
-  ALLOWED_ORIGIN=https://seu-dominio.com
+  STRIPE_PRICE_ID_YEARLY=price_yyyyyyyyyyyyyyyy
 ```
 *(O Supabase injeta automaticamente `SUPABASE_URL`, `SUPABASE_ANON_KEY` e `SUPABASE_SERVICE_ROLE_KEY` no runtime das Edge Functions.)*
 

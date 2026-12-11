@@ -1,5 +1,5 @@
 import { isSubscriptionActive } from './billing.js';
-import { getSupabaseConfig, isSupabaseConfigured } from './config.js';
+import { getSupabaseConfig, isSupabaseConfigured, resolveSiteUrl } from './config.js';
 import { createDefaultState } from './constants.js';
 import { slugify } from './queueAlgorithm.js';
 
@@ -169,10 +169,12 @@ export function createNativeSupabaseClient(supabaseUrl, supabaseAnonKey, options
       }
     },
 
-    async signUp({ email, password }) {
+    async signUp({ email, password, options: signUpOptions } = {}) {
       if (!fetchImpl) return { data: null, error: new Error('Fetch indisponível.') };
       try {
-        const res = await fetchImpl(`${baseUrl}/auth/v1/signup`, {
+        const emailRedirectTo = signUpOptions?.emailRedirectTo || resolveSiteUrl('/');
+        const signupUrl = `${baseUrl}/auth/v1/signup?redirect_to=${encodeURIComponent(emailRedirectTo)}`;
+        const res = await fetchImpl(signupUrl, {
           method: 'POST',
           headers: {
             apikey: anonKey,
@@ -492,11 +494,24 @@ export function createNativeSupabaseClient(supabaseUrl, supabaseAnonKey, options
     const bindings = [];
     let ws = null;
     let heartbeatTimer = null;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
     let refCounter = 1;
     let closed = false;
 
     const topic = `realtime:${name}`;
     const wsBase = baseUrl.replace(/^http/i, 'ws');
+
+    function clearTimers() {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    }
 
     const ch = {
       on(type, filterConfig, callback) {
@@ -512,90 +527,128 @@ export function createNativeSupabaseClient(supabaseUrl, supabaseAnonKey, options
           return ch;
         }
 
-        try {
-          ws = new WebSocket(
-            `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(anonKey)}&vsn=1.0.0`
-          );
-          activeChannels.add(ch);
+        closed = false;
+        activeChannels.add(ch);
 
-          ws.addEventListener('open', async () => {
-            if (closed || !ws) return;
-            const session = await ensureFreshSession();
-            const joinPayload = {
-              topic,
-              event: 'phx_join',
-              payload: {
-                config: {
-                  broadcast: { self: false },
-                  presence: { key: '' },
-                  postgres_changes: bindings.map((b) => ({
-                    event: b.config.event || '*',
-                    schema: b.config.schema || 'public',
-                    table: b.config.table,
-                    filter: b.config.filter || undefined,
-                  })),
+        const scheduleReconnect = () => {
+          if (closed || reconnectTimer) return;
+          const delays = [1000, 2000, 4000, 8000, 15000];
+          const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
+          reconnectAttempt += 1;
+          statusCallback?.('RECONNECTING');
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            if (!closed) {
+              connectSocket();
+            }
+          }, delay);
+        };
+
+        const connectSocket = () => {
+          if (closed) return;
+          if (heartbeatTimer) {
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
+          }
+
+          try {
+            const socket = new WebSocket(
+              `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(anonKey)}&vsn=1.0.0`
+            );
+            ws = socket;
+
+            socket.addEventListener('open', async () => {
+              if (closed || ws !== socket) return;
+              const session = await ensureFreshSession();
+              if (closed || ws !== socket) return;
+              const joinPayload = {
+                topic,
+                event: 'phx_join',
+                payload: {
+                  config: {
+                    broadcast: { self: false },
+                    presence: { key: '' },
+                    postgres_changes: bindings.map((b) => ({
+                      event: b.config.event || '*',
+                      schema: b.config.schema || 'public',
+                      table: b.config.table,
+                      filter: b.config.filter || undefined,
+                    })),
+                  },
+                  access_token: session?.access_token || anonKey,
                 },
-                access_token: session?.access_token || anonKey,
-              },
-              ref: String(refCounter++),
-            };
-            ws.send(JSON.stringify(joinPayload));
+                ref: String(refCounter++),
+              };
+              socket.send(JSON.stringify(joinPayload));
 
-            heartbeatTimer = setInterval(() => {
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(
-                  JSON.stringify({
-                    topic: 'phoenix',
-                    event: 'heartbeat',
-                    payload: {},
-                    ref: String(refCounter++),
-                  })
-                );
-              }
-            }, 25_000);
-          });
+              heartbeatTimer = setInterval(() => {
+                if (ws === socket && socket.readyState === WebSocket.OPEN) {
+                  socket.send(
+                    JSON.stringify({
+                      topic: 'phoenix',
+                      event: 'heartbeat',
+                      payload: {},
+                      ref: String(refCounter++),
+                    })
+                  );
+                }
+              }, 25_000);
+            });
 
-          ws.addEventListener('message', (evt) => {
-            try {
-              const msg = JSON.parse(String(evt.data));
-              if (msg.event === 'phx_reply' && msg.topic === topic && msg.payload?.status === 'ok') {
-                statusCallback?.('SUBSCRIBED');
-                return;
-              }
-              if (msg.event === 'postgres_changes') {
-                const change = msg.payload?.data || msg.payload;
-                for (const b of bindings) {
-                  if (!b.config.table || b.config.table === change?.table) {
-                    b.callback(change);
+            socket.addEventListener('message', (evt) => {
+              try {
+                const msg = JSON.parse(String(evt.data));
+                if (
+                  msg.event === 'phx_reply' &&
+                  msg.topic === topic &&
+                  msg.payload?.status === 'ok'
+                ) {
+                  reconnectAttempt = 0;
+                  statusCallback?.('SUBSCRIBED');
+                  return;
+                }
+                if (msg.event === 'postgres_changes') {
+                  const change = msg.payload?.data || msg.payload;
+                  for (const b of bindings) {
+                    if (!b.config.table || b.config.table === change?.table) {
+                      b.callback(change);
+                    }
                   }
                 }
+              } catch {
+                // Ignore malformed frames
               }
-            } catch {
-              // Ignore malformed frames
-            }
-          });
+            });
 
-          ws.addEventListener('error', () => {
+            socket.addEventListener('error', () => {
+              if (closed || ws !== socket) return;
+              statusCallback?.('CHANNEL_ERROR');
+            });
+
+            socket.addEventListener('close', () => {
+              if (heartbeatTimer) {
+                clearInterval(heartbeatTimer);
+                heartbeatTimer = null;
+              }
+              if (closed) {
+                statusCallback?.('CLOSED');
+                return;
+              }
+              scheduleReconnect();
+            });
+          } catch {
             statusCallback?.('CHANNEL_ERROR');
-          });
+            scheduleReconnect();
+          }
+        };
 
-          ws.addEventListener('close', () => {
-            if (heartbeatTimer) clearInterval(heartbeatTimer);
-            statusCallback?.('CLOSED');
-          });
-        } catch {
-          statusCallback?.('CHANNEL_ERROR');
-        }
-
+        connectSocket();
         return ch;
       },
 
       unsubscribe() {
         closed = true;
-        if (heartbeatTimer) {
-          clearInterval(heartbeatTimer);
-          heartbeatTimer = null;
-        }
+        clearTimers();
         if (ws) {
           try {
             ws.close();
@@ -1063,14 +1116,72 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
                 if (!serviceExists) {
                   throw new Error('RLS: serviço inválido para esta barbearia.');
                 }
+
+                // RF14: Server-equivalent sanitization & length constraints (guard_queue_entry_insert)
+                const cleanName = String(raw.client_name ?? '')
+                  .replace(/[\u0000-\u001F\u007F<>]+/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+                const cleanNote = String(raw.note ?? '')
+                  .replace(/[\u0000-\u001F\u007F<>]+/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+
+                if (cleanName.length < 2 || cleanName.length > 48) {
+                  throw new Error('Informe um nome válido entre 2 e 48 caracteres.');
+                }
+                if (cleanNote.length > 80) {
+                  throw new Error('A observação deve ter no máximo 80 caracteres.');
+                }
+
+                const joinedIso = raw.joined_at || new Date().toISOString();
+                const nowMs = Date.parse(joinedIso) || Date.now();
+                const lowerName = cleanName.toLowerCase();
+
+                const hasActiveDuplicate = db.queue_entries.some(
+                  (q) =>
+                    q.barbershop_id === shop.id &&
+                    (q.status === 'waiting' || q.status === 'in_service') &&
+                    String(q.client_name || '').toLowerCase() === lowerName
+                );
+                if (hasActiveDuplicate) {
+                  throw new Error(
+                    'Já existe um cliente com este nome na fila ativa. Aguarde ou acrescente o sobrenome.'
+                  );
+                }
+
+                const hasRecentSameName = db.queue_entries.some((q) => {
+                  if (q.barbershop_id !== shop.id) return false;
+                  if (String(q.client_name || '').toLowerCase() !== lowerName) return false;
+                  const qMs = Date.parse(String(q.joined_at || '')) || 0;
+                  return qMs > nowMs - 60_000;
+                });
+                if (hasRecentSameName) {
+                  throw new Error(
+                    'Entrada recente já registrada para este nome. Aguarde 1 minuto antes de tentar novamente.'
+                  );
+                }
+
+                const recentBurstCount = db.queue_entries.filter((q) => {
+                  if (q.barbershop_id !== shop.id) return false;
+                  const qMs = Date.parse(String(q.joined_at || '')) || 0;
+                  return qMs > nowMs - 15_000;
+                }).length;
+
+                if (recentBurstCount >= 5) {
+                  throw new Error(
+                    'Muitas entradas seguidas na fila. Aguarde alguns segundos e tente novamente.'
+                  );
+                }
+
                 const row = {
                   id: raw.id || makeUuid(),
                   barbershop_id: shop.id,
-                  client_name: raw.client_name,
+                  client_name: cleanName,
                   service_id: raw.service_id,
-                  note: raw.note ?? '',
+                  note: cleanNote,
                   status: 'waiting',
-                  joined_at: raw.joined_at || new Date().toISOString(),
+                  joined_at: joinedIso,
                   started_at: null,
                   completed_at: null,
                 };
@@ -1237,8 +1348,7 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
         saveDb();
         emitRealtimeChange('barbershops', 'UPDATE', shop, prev);
 
-        const base =
-          body?.returnUrl || (typeof window !== 'undefined' ? window.location.href : 'http://localhost:8765/');
+        const base = body?.returnUrl || resolveSiteUrl('/');
         const redirect = new URL(base);
         redirect.searchParams.set('checkout', 'success');
         return { data: { url: redirect.toString(), sandboxSimulated: true }, error: null };
@@ -1248,8 +1358,7 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
         if (!shop.stripe_customer_id) {
           return { data: null, error: new Error('Nenhuma assinatura vinculada ainda.') };
         }
-        const base =
-          body?.returnUrl || (typeof window !== 'undefined' ? window.location.href : 'http://localhost:8765/');
+        const base = body?.returnUrl || resolveSiteUrl('/');
         const redirect = new URL(base);
         redirect.searchParams.set('portal', 'sandbox');
         return { data: { url: redirect.toString(), sandboxSimulated: true }, error: null };
@@ -1261,6 +1370,7 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
 
   function channel(name) {
     const listeners = [];
+    let statusListener = null;
     const ch = {
       name,
       on(type, cfg, cb) {
@@ -1270,12 +1380,16 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
         return ch;
       },
       subscribe(statusCb) {
+        statusListener = statusCb || null;
         localChannels.add(ch);
         statusCb?.('SUBSCRIBED');
         return ch;
       },
       unsubscribe() {
         localChannels.delete(ch);
+      },
+      _emitStatus(status) {
+        statusListener?.(status);
       },
       _dispatch(change) {
         for (const { cfg, cb } of listeners) {
@@ -1308,6 +1422,13 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
     return { ...shop };
   }
 
+  // Test helper simulating Realtime socket drop and recovery (RF15)
+  function _simulateRealtimeStatus(status) {
+    for (const ch of localChannels) {
+      ch._emitStatus?.(status);
+    }
+  }
+
   return {
     auth,
     from,
@@ -1317,6 +1438,7 @@ export function createSandboxSupabaseClient({ persistToBrowser = false, initialD
     removeChannel,
     isSandbox: true,
     _serviceRoleUpdateSubscription,
+    _simulateRealtimeStatus,
   };
 }
 

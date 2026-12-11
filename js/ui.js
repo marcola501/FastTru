@@ -104,20 +104,45 @@ export function renderEnvBanner({ isSandbox = false }) {
   refreshIcons();
 }
 
-export function renderRealtimeStatus(status) {
+export function renderRealtimeStatus(status, { isOnline = true } = {}) {
   const pill = document.getElementById('realtime-status-pill');
   if (!pill) return;
 
-  if (status === 'SUBSCRIBED') {
-    pill.classList.remove('hidden');
-    pill.classList.add('inline-flex');
-  } else {
-    pill.classList.add('hidden');
-    pill.classList.remove('inline-flex');
+  if (!isOnline) {
+    pill.className =
+      'inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-[10px] font-medium text-rose-200';
+    pill.innerHTML = `
+      <span class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
+      <span>Sem conexão · reconectando</span>
+    `;
+    return;
   }
+
+  if (status === 'SUBSCRIBED') {
+    pill.className =
+      'inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300';
+    pill.innerHTML = `
+      <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+      <span>Ao vivo</span>
+    `;
+    return;
+  }
+
+  if (status === 'RECONNECTING' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+    pill.className =
+      'inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-medium text-amber-200';
+    pill.innerHTML = `
+      <span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>
+      <span>Reconectando...</span>
+    `;
+    return;
+  }
+
+  pill.className =
+    'hidden items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300';
 }
 
-export function renderAppStateScreen({ mode = null, slug = '' } = {}) {
+export function renderAppStateScreen({ mode = null, slug = '', shopName = '' } = {}) {
   const screenEl = document.getElementById('app-state-screen');
   const shellEl = document.getElementById('app-main-shell');
   if (!screenEl || !shellEl) return;
@@ -178,29 +203,85 @@ export function renderAppStateScreen({ mode = null, slug = '' } = {}) {
     return;
   }
 
+  if (mode === 'unavailable') {
+    const label = shopName ? `"${escapeHtml(shopName)}"` : 'esta barbearia';
+    screenEl.innerHTML = `
+      <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-6 text-center sm:p-8">
+        <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-white/5 text-zinc-300">
+          <i data-lucide="clock" class="h-5 w-5"></i>
+        </div>
+        <h1 class="font-display text-xl font-bold text-white sm:text-2xl">
+          Página indisponível no momento
+        </h1>
+        <p class="mx-auto max-w-xl text-xs leading-relaxed text-zinc-400">
+          O atendimento online de ${label} está temporariamente indisponível no momento. Tente novamente mais tarde ou entre em contato diretamente com o estabelecimento.
+        </p>
+      </div>
+    `;
+    refreshIcons();
+    return;
+  }
+
+  if (mode === 'network_error') {
+    screenEl.innerHTML = `
+      <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-6 text-center sm:p-8">
+        <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+          <i data-lucide="wifi-off" class="h-5 w-5"></i>
+        </div>
+        <h1 class="font-display text-xl font-bold text-white sm:text-2xl">
+          Conexão temporariamente indisponível
+        </h1>
+        <p class="mx-auto max-w-xl text-xs leading-relaxed text-zinc-400">
+          Não foi possível sincronizar os dados agora. Assim que a internet voltar, a página será reconectada automaticamente.
+        </p>
+        <div class="flex justify-center gap-2 pt-2">
+          <button
+            id="btn-retry-connection"
+            type="button"
+            class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+          >
+            <i data-lucide="rotate-ccw" class="h-4 w-4"></i>
+            <span>Tentar novamente</span>
+          </button>
+        </div>
+      </div>
+    `;
+    refreshIcons();
+    return;
+  }
+
   if (mode === 'not_found') {
     screenEl.innerHTML = `
       <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-6 text-center sm:p-8">
+        <div class="flex justify-center">
+          <span class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold text-zinc-300">
+            404 · Página não localizada
+          </span>
+        </div>
         <h1 class="font-display text-xl font-bold text-white sm:text-2xl">
           Barbearia não encontrada
         </h1>
         <p class="mx-auto max-w-xl text-xs leading-relaxed text-zinc-400">
           ${
             slug
-              ? `Não encontramos nenhuma barbearia com o identificador "${escapeHtml(slug)}".`
-              : 'Nenhuma barbearia cadastrada ainda neste banco de dados.'
+              ? `Não encontramos nenhuma barbearia com o endereço "${escapeHtml(slug)}". Verifique se o link está correto.`
+              : 'Nenhuma barbearia cadastrada ainda neste endereço.'
           }
         </p>
-        <div class="flex justify-center gap-2 pt-2">
-          <button
-            id="btn-empty-open-auth"
-            type="button"
-            class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
-          >
-            <i data-lucide="log-in" class="h-4 w-4"></i>
-            <span>Entrar ou Criar Minha Barbearia</span>
-          </button>
-        </div>
+        ${
+          slug
+            ? ''
+            : `<div class="flex justify-center gap-2 pt-2">
+                 <button
+                   id="btn-empty-open-auth"
+                   type="button"
+                   class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+                 >
+                   <i data-lucide="log-in" class="h-4 w-4"></i>
+                   <span>Entrar ou Criar Minha Barbearia</span>
+                 </button>
+               </div>`
+        }
       </div>
     `;
     refreshIcons();
