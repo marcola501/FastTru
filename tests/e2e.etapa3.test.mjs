@@ -492,12 +492,12 @@ test('RF16, RNF11 e RNF12 — Auditoria de Produção: firebase.json, SITE_URL, 
   assert.equal(headerMap.get('x-frame-options'), 'DENY');
   assert.ok(headerMap.get('referrer-policy'), 'Referrer-Policy deve estar definido');
 
-  // Assets relativos (funcionam em subpasta/GitHub Pages/Live Server) + <base href="/"> dinâmico para /b/:slug
+  // Assets relativos (funcionam em subpasta/GitHub Pages/Live Server) + <base> dinâmico para /b/:slug
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
   assert.match(indexHtml, /href="\.\/css\/tailwind\.css"/);
   assert.match(indexHtml, /href="\.\/css\/styles\.css"/);
   assert.match(indexHtml, /src="\.\/js\/app\.js"/);
-  assert.match(indexHtml, /\/\^\\\/b\\\//);
+  assert.match(indexHtml, /\\\/b\\\/\[a-z0-9-\]\+/);
 
   // 2. Centralização de SITE_URL (localhost e produção via variável)
   const prevSiteUrl = process.env.SITE_URL;

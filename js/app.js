@@ -79,7 +79,7 @@ let isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine !== fa
 let needsRealtimeResync = false;
 
 function extractRequestedSlug() {
-  const pathMatch = window.location.pathname.match(/^\/b\/([a-z0-9-]+)\/?$/i);
+  const pathMatch = window.location.pathname.match(/(?:^|\/)b\/([a-z0-9-]+)\/?$/i);
   if (pathMatch && pathMatch[1]) {
     return slugify(pathMatch[1]);
   }
@@ -124,18 +124,15 @@ function computeEffectiveRole() {
 
 function buildPublicShareUrl() {
   const cleanSlug = slugify(state.shop.slug || state.shop.name);
-  const { siteUrl } = getSupabaseConfig();
-  const isLocalStaticServer =
-    !siteUrl &&
+  const isPrettyRoute =
     typeof window !== 'undefined' &&
-    /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname) &&
-    !window.location.pathname.startsWith('/b/');
+    /(?:^|\/)b\/[a-z0-9-]+\/?$/i.test(window.location.pathname);
 
-  const url = isLocalStaticServer
-    ? new URL(resolveSiteUrl('/'))
-    : new URL(resolveSiteUrl(`/b/${encodeURIComponent(cleanSlug)}`));
+  const url = isPrettyRoute
+    ? new URL(resolveSiteUrl(`/b/${encodeURIComponent(cleanSlug)}`))
+    : new URL(resolveSiteUrl('/'));
 
-  if (isLocalStaticServer) {
+  if (!isPrettyRoute) {
     url.searchParams.set('slug', cleanSlug);
   }
   if (supabase?.isSandbox) {
@@ -431,9 +428,7 @@ async function handleAuthFormSubmit(form) {
 
       // Clear /b/:slug or ?slug= from URL if navigating to newly created owner shop
       const cleanUrl = new URL(window.location.href);
-      if (cleanUrl.pathname.startsWith('/b/')) {
-        cleanUrl.pathname = '/';
-      }
+      cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
       cleanUrl.searchParams.delete('slug');
       cleanUrl.searchParams.delete('barbearia');
       window.history.replaceState({}, '', cleanUrl.toString());
@@ -474,9 +469,7 @@ async function handleAuthFormSubmit(form) {
     closeModal();
 
     const cleanUrl = new URL(window.location.href);
-    if (cleanUrl.pathname.startsWith('/b/')) {
-      cleanUrl.pathname = '/';
-    }
+    cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
     cleanUrl.searchParams.delete('slug');
     cleanUrl.searchParams.delete('barbearia');
     window.history.replaceState({}, '', cleanUrl.toString());
@@ -853,9 +846,7 @@ function bindEvents() {
     }
     if (target.closest('#btn-go-my-shop')) {
       const cleanUrl = new URL(window.location.href);
-      if (cleanUrl.pathname.startsWith('/b/')) {
-        cleanUrl.pathname = '/';
-      }
+      cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
       cleanUrl.searchParams.delete('slug');
       cleanUrl.searchParams.delete('barbearia');
       window.history.replaceState({}, '', cleanUrl.toString());

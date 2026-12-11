@@ -49,15 +49,21 @@ export function getSupabaseConfig() {
 
 /**
  * Resolves centralized SITE_URL for Supabase Auth redirects, Stripe Checkout/Portal returns,
- * and public share links across both localhost and production Hosting (RF16).
+ * and public share links across localhost, GitHub Pages subpaths, and production Hosting (RF16).
  */
 export function resolveSiteUrl(pathname = '') {
   const { siteUrl } = getSupabaseConfig();
   let base = siteUrl;
+  let inferredBasePath = '';
 
   if (!base) {
     if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
-      base = window.location.origin;
+      const rawPath = String(window.location.pathname || '/');
+      inferredBasePath = rawPath
+        .replace(/\/b\/[a-z0-9-]+\/?$/i, '')
+        .replace(/\/index\.html?$/i, '')
+        .replace(/\/+$/, '');
+      base = `${window.location.origin}${inferredBasePath}`;
     } else {
       base = 'http://localhost:8765';
     }
@@ -68,6 +74,14 @@ export function resolveSiteUrl(pathname = '') {
     return cleanBase;
   }
   const cleanPath = String(pathname).startsWith('/') ? pathname : `/${pathname}`;
+  if (
+    inferredBasePath &&
+    (cleanPath === inferredBasePath ||
+      cleanPath.startsWith(`${inferredBasePath}/`) ||
+      cleanPath.startsWith(`${inferredBasePath}?`))
+  ) {
+    return `${window.location.origin}${cleanPath}`;
+  }
   return `${cleanBase}${cleanPath}`;
 }
 
