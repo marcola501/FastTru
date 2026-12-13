@@ -1,7 +1,7 @@
 /**
  * Shared CORS allowlist, safe return URL resolver (`SITE_URL`), and
  * secret-redacting structured logger for BarberQueue Edge Functions
- * (RF16 / RNF08 / RNF11).
+ * (RF16 / RNF08 / RNF11 / Pentest V-07).
  */
 
 const LOCAL_DEV_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/i;
@@ -19,6 +19,10 @@ function normalizeOrigin(rawUrlOrOrigin: string | undefined | null): string | nu
   } catch {
     return null;
   }
+}
+
+export function isLocalhostCorsEnabled(): boolean {
+  return Deno.env.get('ALLOW_LOCALHOST_CORS') === 'true';
 }
 
 export function getConfiguredSiteUrl(): string | null {
@@ -60,8 +64,8 @@ export function isOriginAllowed(origin: string | null | undefined): boolean {
   const normalized = normalizeOrigin(origin);
   if (!normalized) return false;
 
-  const allowLocalhost = Deno.env.get('ALLOW_LOCALHOST_CORS') !== 'false';
-  if (allowLocalhost && LOCAL_DEV_ORIGIN_RE.test(normalized)) {
+  // V-07: Fail-closed — localhost only allowed when ALLOW_LOCALHOST_CORS === 'true'
+  if (isLocalhostCorsEnabled() && LOCAL_DEV_ORIGIN_RE.test(normalized)) {
     return true;
   }
 
@@ -73,15 +77,14 @@ export function buildCorsHeaders(req?: Request): Record<string, string> {
   const requestOrigin = req?.headers.get('origin') || req?.headers.get('Origin') || null;
   const siteOrigin = normalizeOrigin(getConfiguredSiteUrl());
 
-  let allowOrigin = siteOrigin || 'http://localhost:8765';
+  let allowOrigin = siteOrigin || (isLocalhostCorsEnabled() ? 'http://localhost:8765' : 'null');
   if (requestOrigin && isOriginAllowed(requestOrigin)) {
     allowOrigin = normalizeOrigin(requestOrigin)!;
   }
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Headers':
-      'authorization, x-client-info, apikey, content-type, stripe-signature',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     Vary: 'Origin',
   };
@@ -119,14 +122,43 @@ export function jsonResponse(body: unknown, status = 200, req?: Request): Respon
   });
 }
 
+/**
+ * Server-to-server JSON response WITHOUT CORS headers for Stripe Webhooks (V-07).
+ */
+export function webhookJsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
 export function resolveSafeReturnUrl(
   candidateUrl: unknown,
   fallbackOrigin: string | null
 ): string {
   const configuredSiteUrl = getConfiguredSiteUrl();
+  const allowLocalhost = isLocalhostCorsEnabled();
+
+  if (!configuredSiteUrl && !allowLocalhost) {
+    throw new Error('SITE_URL não configurada nos Secrets de produção.');
+  }
+
   const safeFallbackOrigin =
     fallbackOrigin && isOriginAllowed(fallbackOrigin) ? fallbackOrigin : null;
   const defaultBase = configuredSiteUrl || safeFallbackOrigin || 'http://localhost:8765';
+
+  const requiredSubpath = (() => {
+    if (!configuredSiteUrl) return '';
+    try {
+      const p = new URL(configuredSiteUrl).pathname.replace(/\/+$/, '');
+      return p === '/' ? '' : p;
+    } catch {
+      return '';
+    }
+  })();
 
   if (typeof candidateUrl !== 'string' || !candidateUrl.trim()) {
     return defaultBase;
@@ -140,6 +172,21 @@ export function resolveSafeReturnUrl(
     if (!isOriginAllowed(parsedCandidate.origin)) {
       return defaultBase;
     }
+
+    // V-07: Enforce configured subpath prefix (e.g. /FastTru) on same-origin hosts like github.io
+    if (requiredSubpath) {
+      const configuredOrigin = normalizeOrigin(configuredSiteUrl);
+      if (parsedCandidate.origin === configuredOrigin) {
+        const candidatePath = parsedCandidate.pathname;
+        if (
+          candidatePath !== requiredSubpath &&
+          !candidatePath.startsWith(`${requiredSubpath}/`)
+        ) {
+          return defaultBase;
+        }
+      }
+    }
+
     return parsedCandidate.toString();
   } catch {
     return defaultBase;

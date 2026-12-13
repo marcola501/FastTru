@@ -17,6 +17,26 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Fixed brand accent swatches (eliminates inline style attributes for strict CSP — V-08) */
+.swatch-amber {
+  background-color: #d97706;
+}
+.swatch-copper {
+  background-color: #ea580c;
+}
+.swatch-emerald {
+  background-color: #10b981;
+}
+.swatch-crimson {
+  background-color: #dc2626;
+}
+.swatch-steel {
+  background-color: #0284c7;
+}
+.swatch-champagne {
+  background-color: #ca8a04;
+}
+
 /* Textured dark barbershop cover with dynamic brand glow */
 .shop-cover {
   position: relative;

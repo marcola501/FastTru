@@ -200,7 +200,12 @@ test('RNF10 (Fluxos 4, 5 e 6) — Entrada Anônima + Realtime + M/D/k, Fechament
     notes: '',
   });
 
-  assert.equal(realtimeChanges.filter((e) => e.table === 'queue_entries').length, 3);
+  assert.equal(
+    realtimeChanges.filter(
+      (e) => e.table === 'shop_realtime_ticks' && e.new?.event_source === 'queue'
+    ).length,
+    3
+  );
 
   const publicState = await loadState(sb, { slug: 'barbearia-alfa' });
   assert.equal(publicState.queue.length, 3);
@@ -490,14 +495,18 @@ test('RF16, RNF11 e RNF12 — Auditoria de Produção: firebase.json, SITE_URL, 
   const headerMap = new Map(allHeaders.map((h) => [h.key.toLowerCase(), h.value]));
   assert.equal(headerMap.get('x-content-type-options'), 'nosniff');
   assert.equal(headerMap.get('x-frame-options'), 'DENY');
-  assert.ok(headerMap.get('referrer-policy'), 'Referrer-Policy deve estar definido');
+  assert.equal(firebaseCfg.hosting.public, 'dist');
+  assert.ok(headerMap.get('content-security-policy'), 'CSP deve estar definida');
+  assert.ok(headerMap.get('strict-transport-security'), 'HSTS deve estar definido');
+  assert.ok(headerMap.get('permissions-policy'), 'Permissions-Policy deve estar definida');
 
-  // Assets relativos (funcionam em subpasta/GitHub Pages/Live Server) + <base> dinâmico para /b/:slug
+  // Assets relativos na raiz (GitHub Pages/Live Server) SEM <script> inline de <base href> (V-02 / V-08)
   const indexHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
   assert.match(indexHtml, /href="\.\/css\/tailwind\.css"/);
   assert.match(indexHtml, /href="\.\/css\/styles\.css"/);
   assert.match(indexHtml, /src="\.\/js\/app\.js"/);
-  assert.match(indexHtml, /\\\/b\\\/\[a-z0-9-\]\+/);
+  assert.doesNotMatch(indexHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.doesNotMatch(indexHtml, /createElement\(['"]base['"]\)/i);
 
   // 2. Centralização de SITE_URL (localhost e produção via variável)
   const prevSiteUrl = process.env.SITE_URL;

@@ -1,9 +1,10 @@
 import {
+  isSafeStripeRedirectUrl,
   isSubscriptionActive,
   openStripeCustomerPortal,
   startStripeCheckout,
 } from './billing.js';
-import { getSupabaseConfig, isSupabaseConfigured, resolveSiteUrl } from './config.js';
+import { isSupabaseConfigured, resolveSiteUrl } from './config.js';
 import { ACCENT_PALETTE, createDefaultState } from './constants.js';
 import { processAvatarBlob } from './imageUtils.js';
 import { computeQueueSchedule, slugify } from './queueAlgorithm.js';
@@ -23,7 +24,7 @@ import {
   loadState,
   removeCustomerInDb,
   saveClientTickets,
-  saveState,
+  updateBarbershopInDb,
   updateProductInDb,
   updateServiceInDb,
   uploadShopLogoToStorage,
@@ -34,6 +35,8 @@ import {
   closeModal,
   openAuthModal,
   openConfirmModal,
+  openLegalModal,
+  openPasswordUpdateModal,
   openProductModal,
   openServiceModal,
   openShareModal,
@@ -56,8 +59,10 @@ import {
 
 const SANDBOX_FLAG_KEY = 'barberqueue_sandbox_mode_v2';
 const PENDING_SHOP_NAME_KEY = 'barberqueue_pending_shop_name_v2';
+const PENDING_SHOP_TTL_MS = 24 * 60 * 60 * 1000;
 
 let supabase = null;
+let authSubscription = null;
 let sessionUser = null;
 let state = createDefaultState();
 let hasLoadedShop = false;
@@ -70,6 +75,10 @@ let selectedServiceCategory = 'Todos';
 let selectedQueueServiceId = '';
 let pendingConfirmHandler = null;
 let billingBusy = false;
+let isCustomizeFormDirty = false;
+let checkoutPollTimer = null;
+
+const inFlightActions = new Set();
 
 let cleanupRealtime = null;
 let currentRealtimeShopId = null;
@@ -77,6 +86,68 @@ let realtimeRefreshTimer = null;
 let lastRealtimeStatus = 'CLOSED';
 let isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
 let needsRealtimeResync = false;
+
+function storePendingShopName(shopName) {
+  const payload = JSON.stringify({
+    shopName: String(shopName || '').trim(),
+    expiresAt: Date.now() + PENDING_SHOP_TTL_MS,
+  });
+  try {
+    localStorage.setItem(PENDING_SHOP_NAME_KEY, payload);
+  } catch {
+    try {
+      sessionStorage.setItem(PENDING_SHOP_NAME_KEY, payload);
+    } catch {
+      // Ignore storage failure
+    }
+  }
+}
+
+function consumePendingShopName() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(PENDING_SHOP_NAME_KEY);
+    localStorage.removeItem(PENDING_SHOP_NAME_KEY);
+  } catch {
+    // Ignore localStorage error
+  }
+  if (!raw) {
+    try {
+      raw = sessionStorage.getItem(PENDING_SHOP_NAME_KEY);
+      sessionStorage.removeItem(PENDING_SHOP_NAME_KEY);
+    } catch {
+      // Ignore sessionStorage error
+    }
+  }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.expiresAt && Date.now() > Number(parsed.expiresAt)) {
+        return null;
+      }
+      return parsed.shopName ? String(parsed.shopName).trim() : null;
+    }
+  } catch {
+    return String(raw).trim() || null;
+  }
+  return null;
+}
+
+async function withBusyLock(lockKey, buttonEl, asyncTask) {
+  if (inFlightActions.has(lockKey)) return;
+  inFlightActions.add(lockKey);
+  const wasDisabled = buttonEl ? Boolean(buttonEl.disabled) : false;
+  if (buttonEl) buttonEl.disabled = true;
+  try {
+    await asyncTask();
+  } finally {
+    inFlightActions.delete(lockKey);
+    if (buttonEl && buttonEl.isConnected && !wasDisabled) {
+      buttonEl.disabled = false;
+    }
+  }
+}
 
 function extractRequestedSlug() {
   const pathMatch = window.location.pathname.match(/(?:^|\/)b\/([a-z0-9-]+)\/?$/i);
@@ -98,6 +169,14 @@ function isSandboxRequested() {
       // Ignore sessionStorage block
     }
     return true;
+  }
+  if (params.get('sandbox') === '0') {
+    try {
+      sessionStorage.removeItem(SANDBOX_FLAG_KEY);
+    } catch {
+      // Ignore sessionStorage block
+    }
+    return false;
   }
   try {
     return sessionStorage.getItem(SANDBOX_FLAG_KEY) === '1';
@@ -122,11 +201,34 @@ function computeEffectiveRole() {
   return ownerPreviewingAsClient ? ROLES.CLIENT : ROLES.OWNER;
 }
 
+function buildReloadTarget({ silent = true } = {}) {
+  if (isAuthenticatedShopOwner() && state?.shop?.id) {
+    return { barbershopId: state.shop.id, silent };
+  }
+  const activeSlug = extractRequestedSlug() || (hasLoadedShop ? state?.shop?.slug : null);
+  if (activeSlug) {
+    return { slug: activeSlug, silent };
+  }
+  if (sessionUser?.id) {
+    return { ownerId: sessionUser.id, silent };
+  }
+  return { silent };
+}
+
+function pruneStaleClientTickets(activeQueue) {
+  if (!Array.isArray(clientTickets) || clientTickets.length === 0) return;
+  const activeIds = new Set((Array.isArray(activeQueue) ? activeQueue : []).map((q) => String(q.id)));
+  const pruned = clientTickets.filter((id) => activeIds.has(String(id)));
+  if (pruned.length !== clientTickets.length) {
+    clientTickets = pruned;
+    saveClientTickets(clientTickets);
+  }
+}
+
 function buildPublicShareUrl() {
   const cleanSlug = slugify(state.shop.slug || state.shop.name);
   const isPrettyRoute =
-    typeof window !== 'undefined' &&
-    /(?:^|\/)b\/[a-z0-9-]+\/?$/i.test(window.location.pathname);
+    typeof window !== 'undefined' && /(?:^|\/)b\/[a-z0-9-]+\/?$/i.test(window.location.pathname);
 
   const url = isPrettyRoute
     ? new URL(resolveSiteUrl(`/b/${encodeURIComponent(cleanSlug)}`))
@@ -145,6 +247,8 @@ function syncDocumentMetadata() {
   if (hasLoadedShop && state?.shop?.name) {
     document.title = `${state.shop.name} — BarberQueue`;
     applyBrandTheme(state.shop.accentColor);
+  } else {
+    document.title = 'BarberQueue — Gestão de Fila & Vitrine';
   }
 }
 
@@ -159,7 +263,7 @@ function ensureValidActiveTab() {
   }
 }
 
-function renderAll() {
+function renderAll({ preserveCustomizeForm = false } = {}) {
   role = computeEffectiveRole();
   ensureValidActiveTab();
   syncDocumentMetadata();
@@ -223,7 +327,12 @@ function renderAll() {
     isOpen: state.shop.isOpen,
     subscriptionActive: subActive,
   });
-  renderCustomizeTab({ shop: state.shop, role, billingBusy });
+  renderCustomizeTab({
+    shop: state.shop,
+    role,
+    billingBusy,
+    preserveDirtyForm: preserveCustomizeForm && isCustomizeFormDirty,
+  });
   renderProductsTab({ products: state.products, shop: state.shop, role });
 }
 
@@ -270,7 +379,7 @@ function attachRealtimeForCurrentShop() {
   const scheduleRealtimeReload = () => {
     if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer);
     realtimeRefreshTimer = setTimeout(() => {
-      reloadCurrentShop({ barbershopId: currentRealtimeShopId, silent: true });
+      reloadCurrentShop({ ...buildReloadTarget({ silent: true }), preserveCustomizeForm: true });
     }, 120);
   };
 
@@ -281,11 +390,7 @@ function attachRealtimeForCurrentShop() {
       lastRealtimeStatus = status;
       renderRealtimeStatus(status, { isOnline: isBrowserOnline });
 
-      if (
-        status === 'RECONNECTING' ||
-        status === 'CHANNEL_ERROR' ||
-        status === 'TIMED_OUT'
-      ) {
+      if (status === 'RECONNECTING' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         needsRealtimeResync = true;
       } else if (status === 'SUBSCRIBED' && needsRealtimeResync) {
         needsRealtimeResync = false;
@@ -295,11 +400,40 @@ function attachRealtimeForCurrentShop() {
   });
 }
 
+async function ensureOwnerBarbershopExists(user) {
+  if (!supabase || !user?.id) return null;
+  let ownerShopState = await loadState(supabase, {
+    ownerId: user.id,
+    includeTodayStats: true,
+  });
+
+  if (!ownerShopState) {
+    const metaShopName =
+      typeof user.user_metadata?.shop_name === 'string' && user.user_metadata.shop_name.trim()
+        ? user.user_metadata.shop_name.trim()
+        : null;
+    const pendingName = metaShopName || consumePendingShopName() || 'Minha Barbearia';
+    await createBarbershopForOwner(supabase, {
+      ownerId: user.id,
+      shopName: pendingName,
+    });
+    ownerShopState = await loadState(supabase, {
+      ownerId: user.id,
+      includeTodayStats: true,
+    });
+  } else {
+    consumePendingShopName();
+  }
+
+  return ownerShopState;
+}
+
 async function reloadCurrentShop({
   slug = undefined,
   ownerId = undefined,
   barbershopId = undefined,
   silent = false,
+  preserveCustomizeForm = false,
 } = {}) {
   if (!supabase) return;
 
@@ -307,9 +441,26 @@ async function reloadCurrentShop({
   const targetOwnerId =
     ownerId !== undefined
       ? ownerId
-      : !requestedSlug && sessionUser?.id
+      : !barbershopId && !requestedSlug && sessionUser?.id
       ? sessionUser.id
       : null;
+
+  // V-04: Root '/' without slug and without authenticated owner session renders clean SaaS landing screen
+  if (!barbershopId && !requestedSlug && !targetOwnerId) {
+    hasLoadedShop = false;
+    isCustomizeFormDirty = false;
+    attachRealtimeForCurrentShop();
+    renderEnvBanner({ isSandbox: Boolean(supabase?.isSandbox) });
+    renderTopAuthControls({
+      role: ROLES.CLIENT,
+      isAuthenticatedOwner: false,
+      sessionUser,
+      hasShop: false,
+    });
+    renderAppStateScreen({ mode: 'landing', isSandbox: Boolean(supabase?.isSandbox) });
+    syncDocumentMetadata();
+    return;
+  }
 
   try {
     if (!silent && !hasLoadedShop) {
@@ -325,7 +476,9 @@ async function reloadCurrentShop({
 
     if (!loaded) {
       hasLoadedShop = false;
+      isCustomizeFormDirty = false;
       attachRealtimeForCurrentShop();
+      renderEnvBanner({ isSandbox: Boolean(supabase?.isSandbox) });
       renderTopAuthControls({
         role: ROLES.CLIENT,
         isAuthenticatedOwner: false,
@@ -336,9 +489,15 @@ async function reloadCurrentShop({
       return;
     }
 
+    const switchingShop = !hasLoadedShop || state?.shop?.id !== loaded.shop.id;
+    if (switchingShop) {
+      isCustomizeFormDirty = false;
+    }
+
     state = loaded;
     hasLoadedShop = true;
-    renderAll();
+    pruneStaleClientTickets(loaded.queue);
+    renderAll({ preserveCustomizeForm });
     attachRealtimeForCurrentShop();
   } catch (err) {
     needsRealtimeResync = true;
@@ -390,102 +549,136 @@ async function handleAuthFormSubmit(form) {
   const shopName = String(data.get('shopName') || '').trim();
 
   const submitBtn = document.getElementById('btn-submit-auth');
-  if (submitBtn) submitBtn.disabled = true;
-
-  try {
-    if (authMode === 'signup') {
-      if (!shopName) {
-        showToast('Informe o nome da sua barbearia.', 'warning');
-        return;
-      }
-
-      const { data: signUpData, error } = await supabase.auth.signUp({ email, password });
-      if (error) throw error;
-
-      if (!signUpData?.session) {
-        try {
-          sessionStorage.setItem(PENDING_SHOP_NAME_KEY, shopName);
-        } catch {
-          // Ignore sessionStorage failure
-        }
+  await withBusyLock('auth-submit', submitBtn, async () => {
+    try {
+      if (authMode === 'recover') {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: resolveSiteUrl('/'),
+        });
+        if (error) throw error;
         closeModal();
         showToast(
-          'Conta criada! Confirme seu e-mail e faça login para concluir a criação da barbearia.',
-          'info'
+          'Se o e-mail estiver cadastrado, enviamos o link para redefinir sua senha.',
+          'success'
         );
         return;
       }
 
-      sessionUser = signUpData.user;
-      const createdShop = await createBarbershopForOwner(supabase, {
-        ownerId: sessionUser.id,
-        shopName,
+      if (authMode === 'signup') {
+        if (!shopName) {
+          showToast('Informe o nome da sua barbearia.', 'warning');
+          return;
+        }
+
+        const { data: signUpData, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            emailRedirectTo: resolveSiteUrl('/'),
+            data: { shop_name: shopName },
+          },
+        });
+        if (error) throw error;
+
+        if (!signUpData?.session) {
+          storePendingShopName(shopName);
+          closeModal();
+          showToast(
+            'Conta criada! Confirme o link enviado ao seu e-mail para ativar o painel da barbearia.',
+            'info'
+          );
+          return;
+        }
+
+        sessionUser = signUpData.user;
+        const createdShop = await createBarbershopForOwner(supabase, {
+          ownerId: sessionUser.id,
+          shopName,
+        });
+
+        ownerPreviewingAsClient = false;
+        isCustomizeFormDirty = false;
+        activeTab = 'customize';
+        closeModal();
+
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
+        cleanUrl.searchParams.delete('slug');
+        cleanUrl.searchParams.delete('barbearia');
+        window.history.replaceState({}, '', cleanUrl.toString());
+
+        await reloadCurrentShop({ barbershopId: createdShop.id });
+        showToast('Barbearia criada! Ative sua assinatura para liberar a fila pública.', 'success');
+        return;
+      }
+
+      const { data: signInData, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
       });
+      if (error) throw error;
+
+      sessionUser = signInData.user;
+      const ownerShopState = await ensureOwnerBarbershopExists(sessionUser);
 
       ownerPreviewingAsClient = false;
-      activeTab = 'customize';
+      isCustomizeFormDirty = false;
       closeModal();
 
-      // Clear /b/:slug or ?slug= from URL if navigating to newly created owner shop
       const cleanUrl = new URL(window.location.href);
       cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
       cleanUrl.searchParams.delete('slug');
       cleanUrl.searchParams.delete('barbearia');
       window.history.replaceState({}, '', cleanUrl.toString());
 
-      await reloadCurrentShop({ barbershopId: createdShop.id });
-      showToast('Barbearia criada! Ative sua assinatura para liberar a fila pública.', 'success');
-      return;
-    }
-
-    const { data: signInData, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-
-    sessionUser = signInData.user;
-    let ownerShopState = await loadState(supabase, {
-      ownerId: sessionUser.id,
-      includeTodayStats: true,
-    });
-
-    if (!ownerShopState) {
-      let pendingName = 'Minha Barbearia';
-      try {
-        pendingName = sessionStorage.getItem(PENDING_SHOP_NAME_KEY) || pendingName;
-        sessionStorage.removeItem(PENDING_SHOP_NAME_KEY);
-      } catch {
-        // Ignore storage error
+      if (ownerShopState) {
+        state = ownerShopState;
+        hasLoadedShop = true;
+        renderAll();
+        attachRealtimeForCurrentShop();
       }
-      await createBarbershopForOwner(supabase, {
-        ownerId: sessionUser.id,
-        shopName: pendingName,
-      });
-      ownerShopState = await loadState(supabase, {
-        ownerId: sessionUser.id,
-        includeTodayStats: true,
-      });
+      showToast('Bem-vindo(a) ao Painel do Dono!', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Falha na autenticação.', 'error');
     }
+  });
+}
 
-    ownerPreviewingAsClient = false;
-    closeModal();
+async function handlePasswordUpdateSubmit(form) {
+  if (!supabase) return;
+  const data = new FormData(form);
+  const newPassword = String(data.get('newPassword') || '');
+  const confirmPassword = String(data.get('confirmPassword') || '');
 
-    const cleanUrl = new URL(window.location.href);
-    cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
-    cleanUrl.searchParams.delete('slug');
-    cleanUrl.searchParams.delete('barbearia');
-    window.history.replaceState({}, '', cleanUrl.toString());
-
-    if (ownerShopState) {
-      state = ownerShopState;
-      hasLoadedShop = true;
-      renderAll();
-      attachRealtimeForCurrentShop();
-    }
-    showToast('Bem-vindo(a) ao Painel do Dono!', 'success');
-  } catch (err) {
-    showToast(err?.message || 'Falha na autenticação.', 'error');
-  } finally {
-    if (submitBtn) submitBtn.disabled = false;
+  if (newPassword.length < 6) {
+    showToast('A nova senha deve ter no mínimo 6 caracteres.', 'warning');
+    return;
   }
+  if (newPassword !== confirmPassword) {
+    showToast('As senhas digitadas não conferem.', 'warning');
+    return;
+  }
+
+  const submitBtn = document.getElementById('btn-submit-new-password');
+  await withBusyLock('password-update', submitBtn, async () => {
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+      closeModal();
+      showToast('Nova senha salva com sucesso!', 'success');
+      if (sessionUser?.id) {
+        const ownerShopState = await ensureOwnerBarbershopExists(sessionUser);
+        if (ownerShopState) {
+          state = ownerShopState;
+          hasLoadedShop = true;
+          renderAll();
+          attachRealtimeForCurrentShop();
+        }
+      }
+    } catch (err) {
+      showToast(err?.message || 'Não foi possível atualizar a senha.', 'error');
+    }
+  });
 }
 
 async function handleLogout() {
@@ -493,94 +686,106 @@ async function handleLogout() {
   await supabase.auth.signOut();
   sessionUser = null;
   ownerPreviewingAsClient = false;
+  isCustomizeFormDirty = false;
   role = ROLES.CLIENT;
-  await reloadCurrentShop({ barbershopId: state?.shop?.id || null, silent: true });
-  renderAll();
-  showToast('Sessão encerrada. Exibindo Página Pública do Cliente.', 'info');
+  const requestedSlug = extractRequestedSlug();
+  await reloadCurrentShop({ slug: requestedSlug, ownerId: null, barbershopId: null, silent: true });
+  showToast('Sessão encerrada com segurança.', 'info');
 }
 
-async function handleToggleQueueOpen() {
-  await runAction(ACTIONS.TOGGLE_QUEUE, async () => {
-    const nextOpen = !state.shop.isOpen;
-    state.shop.isOpen = nextOpen;
-    const saved = await saveState(state, supabase);
-    if (!saved) {
-      state.shop.isOpen = !nextOpen;
-      throw new Error('Não foi possível alterar o status da fila no Supabase.');
-    }
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-    showToast(
-      state.shop.isOpen ? 'Fila reaberta para novos clientes.' : 'Fila fechada para novas entradas.',
-      state.shop.isOpen ? 'success' : 'warning'
-    );
+async function handleToggleQueueOpen(btnEl) {
+  await withBusyLock('toggle-queue-open', btnEl, async () => {
+    await runAction(ACTIONS.TOGGLE_QUEUE, async () => {
+      const nextOpen = !state.shop.isOpen;
+      // B-02: Persist to DB before mutating local UI state
+      await updateBarbershopInDb(supabase, state.shop.id, {
+        ...state.shop,
+        isOpen: nextOpen,
+      });
+      await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+      showToast(
+        state.shop.isOpen
+          ? 'Fila reaberta para novos clientes.'
+          : 'Fila fechada para novas entradas.',
+        state.shop.isOpen ? 'success' : 'warning'
+      );
+    });
   });
 }
 
 async function handleJoinQueueSubmit(e) {
   e.preventDefault();
-  await runAction(ACTIONS.JOIN_QUEUE, async () => {
-    const nameInput = document.getElementById('queue-customer-name');
-    const serviceSelect = document.getElementById('queue-service-select');
-    const notesInput = document.getElementById('queue-customer-notes');
+  const submitBtn = document.getElementById('btn-submit-queue');
+  await withBusyLock('join-queue', submitBtn, async () => {
+    await runAction(ACTIONS.JOIN_QUEUE, async () => {
+      const nameInput = document.getElementById('queue-customer-name');
+      const serviceSelect = document.getElementById('queue-service-select');
+      const notesInput = document.getElementById('queue-customer-notes');
 
-    const customerName = nameInput?.value.trim() || '';
-    if (!customerName) {
-      showToast('Informe o nome para entrar na fila.', 'warning');
-      nameInput?.focus();
-      return;
-    }
+      const customerName = nameInput?.value.trim() || '';
+      if (!customerName) {
+        showToast('Informe o nome para entrar na fila.', 'warning');
+        nameInput?.focus();
+        return;
+      }
 
-    const service = state.services.find((s) => s.id === serviceSelect?.value);
-    if (!service) {
-      showToast('Selecione um corte/serviço válido.', 'warning');
-      return;
-    }
+      const service = state.services.find((s) => s.id === serviceSelect?.value);
+      if (!service) {
+        showToast('Selecione um corte/serviço válido.', 'warning');
+        return;
+      }
 
-    const notes = notesInput?.value.trim() || '';
-    const inserted = await joinQueueInDb(supabase, {
-      barbershopId: state.shop.id,
-      customerName,
-      serviceId: service.id,
-      notes,
+      const notes = notesInput?.value.trim() || '';
+      const inserted = await joinQueueInDb(supabase, {
+        slug: state.shop.slug,
+        barbershopId: state.shop.id,
+        customerName,
+        serviceId: service.id,
+        notes,
+      });
+
+      if (role === ROLES.CLIENT && inserted?.id) {
+        clientTickets.push(String(inserted.id));
+        saveClientTickets(clientTickets);
+      }
+
+      if (nameInput) nameInput.value = '';
+      if (notesInput) notesInput.value = '';
+      selectedQueueServiceId = service.id;
+
+      await reloadCurrentShop(buildReloadTarget({ silent: true }));
+      showToast(`${customerName} entrou na fila!`, 'success');
     });
-
-    if (role === ROLES.CLIENT && inserted?.id) {
-      clientTickets.push(String(inserted.id));
-      saveClientTickets(clientTickets);
-    }
-
-    if (nameInput) nameInput.value = '';
-    if (notesInput) notesInput.value = '';
-    selectedQueueServiceId = service.id;
-
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-    showToast(`${customerName} entrou na fila!`, 'success');
   });
 }
 
-async function handleCallCustomer(id) {
-  await runAction(ACTIONS.CALL_CUSTOMER, async () => {
-    const entry = state.queue.find((q) => q.id === id && q.status === 'waiting');
-    if (!entry) return;
-    await callCustomerInDb(supabase, id);
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-    showToast(`${entry.customerName} foi chamado(a) para a cadeira.`, 'success');
+async function handleCallCustomer(id, btnEl) {
+  await withBusyLock(`call-${id}`, btnEl, async () => {
+    await runAction(ACTIONS.CALL_CUSTOMER, async () => {
+      const entry = state.queue.find((q) => q.id === id && q.status === 'waiting');
+      if (!entry) return;
+      await callCustomerInDb(supabase, id);
+      await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+      showToast(`${entry.customerName} foi chamado(a) para a cadeira.`, 'success');
+    });
   });
 }
 
-async function handleCompleteCustomer(id) {
-  await runAction(ACTIONS.COMPLETE_CUSTOMER, async () => {
-    const entry = state.queue.find((q) => q.id === id);
-    if (!entry) return;
-    await completeCustomerInDb(supabase, id);
+async function handleCompleteCustomer(id, btnEl) {
+  await withBusyLock(`complete-${id}`, btnEl, async () => {
+    await runAction(ACTIONS.COMPLETE_CUSTOMER, async () => {
+      const entry = state.queue.find((q) => q.id === id);
+      if (!entry) return;
+      await completeCustomerInDb(supabase, id);
 
-    if (clientTickets.includes(id)) {
-      clientTickets = clientTickets.filter((ticketId) => ticketId !== id);
-      saveClientTickets(clientTickets);
-    }
+      if (clientTickets.includes(id)) {
+        clientTickets = clientTickets.filter((ticketId) => ticketId !== id);
+        saveClientTickets(clientTickets);
+      }
 
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-    showToast(`Atendimento de ${entry.customerName} concluído.`, 'success');
+      await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+      showToast(`Atendimento de ${entry.customerName} concluído.`, 'success');
+    });
   });
 }
 
@@ -589,16 +794,18 @@ async function handleRemoveCustomer(id) {
     const entry = state.queue.find((q) => q.id === id);
     if (!entry) return;
 
-    pendingConfirmHandler = async () => {
-      await runAction(ACTIONS.REMOVE_CUSTOMER, async () => {
-        await removeCustomerInDb(supabase, id);
-        if (clientTickets.includes(id)) {
-          clientTickets = clientTickets.filter((ticketId) => ticketId !== id);
-          saveClientTickets(clientTickets);
-        }
-        closeModal();
-        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-        showToast(`${entry.customerName} foi removido(a) da fila.`, 'info');
+    pendingConfirmHandler = async (confirmBtn) => {
+      await withBusyLock(`remove-${id}`, confirmBtn, async () => {
+        await runAction(ACTIONS.REMOVE_CUSTOMER, async () => {
+          await removeCustomerInDb(supabase, id);
+          if (clientTickets.includes(id)) {
+            clientTickets = clientTickets.filter((ticketId) => ticketId !== id);
+            saveClientTickets(clientTickets);
+          }
+          closeModal();
+          await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+          showToast(`${entry.customerName} foi removido(a) da fila.`, 'info');
+        });
       });
     };
 
@@ -611,39 +818,51 @@ async function handleRemoveCustomer(id) {
 }
 
 async function handleSaveServiceForm(form) {
-  await runAction(ACTIONS.MANAGE_SERVICES, async () => {
-    const data = new FormData(form);
-    const id = String(data.get('itemId') || '').trim();
-    const name = String(data.get('name') || '').trim();
-    const category = String(data.get('category') || 'Cabelo');
-    const price = Math.max(0, Number(data.get('price')) || 0);
-    const durationMin = Math.max(5, Math.min(240, Math.round(Number(data.get('durationMin')) || 30)));
-    const description = String(data.get('description') || '').trim();
+  const submitBtn = form.querySelector('button[type="submit"]');
+  await withBusyLock('save-service', submitBtn, async () => {
+    await runAction(ACTIONS.MANAGE_SERVICES, async () => {
+      const data = new FormData(form);
+      const id = String(data.get('itemId') || '').trim();
+      const name = String(data.get('name') || '').trim();
+      const category = String(data.get('category') || 'Cabelo');
+      const price = Math.max(0, Number(data.get('price')) || 0);
+      const durationMin = Math.max(
+        5,
+        Math.min(240, Math.round(Number(data.get('durationMin')) || 30))
+      );
+      const description = String(data.get('description') || '').trim();
 
-    if (!name) {
-      showToast('Informe o nome do corte.', 'warning');
-      return;
-    }
-
-    if (id) {
-      await updateServiceInDb(supabase, id, { name, category, price, durationMin, description });
-      showToast('Corte atualizado com sucesso.', 'success');
-    } else {
-      const created = await createServiceInDb(supabase, state.shop.id, {
-        name,
-        category,
-        price,
-        durationMin,
-        description,
-      });
-      if (!selectedQueueServiceId && created?.id) {
-        selectedQueueServiceId = String(created.id);
+      if (!name) {
+        showToast('Informe o nome do corte.', 'warning');
+        return;
       }
-      showToast('Novo corte adicionado.', 'success');
-    }
 
-    closeModal();
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+      if (id) {
+        await updateServiceInDb(supabase, id, {
+          name,
+          category,
+          price,
+          durationMin,
+          description,
+        });
+        showToast('Corte atualizado com sucesso.', 'success');
+      } else {
+        const created = await createServiceInDb(supabase, state.shop.id, {
+          name,
+          category,
+          price,
+          durationMin,
+          description,
+        });
+        if (!selectedQueueServiceId && created?.id) {
+          selectedQueueServiceId = String(created.id);
+        }
+        showToast('Novo corte adicionado.', 'success');
+      }
+
+      closeModal();
+      await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+    });
   });
 }
 
@@ -652,15 +871,17 @@ async function handleDeleteService(id) {
     const service = state.services.find((s) => s.id === id);
     if (!service) return;
 
-    pendingConfirmHandler = async () => {
-      await runAction(ACTIONS.MANAGE_SERVICES, async () => {
-        await deleteServiceInDb(supabase, id);
-        if (selectedQueueServiceId === id) {
-          selectedQueueServiceId = '';
-        }
-        closeModal();
-        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-        showToast(`Corte "${service.name}" excluído.`, 'info');
+    pendingConfirmHandler = async (confirmBtn) => {
+      await withBusyLock(`delete-service-${id}`, confirmBtn, async () => {
+        await runAction(ACTIONS.MANAGE_SERVICES, async () => {
+          await deleteServiceInDb(supabase, id);
+          if (selectedQueueServiceId === id) {
+            selectedQueueServiceId = '';
+          }
+          closeModal();
+          await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+          showToast(`Corte "${service.name}" excluído.`, 'info');
+        });
       });
     };
 
@@ -673,36 +894,45 @@ async function handleDeleteService(id) {
 }
 
 async function handleSaveProductForm(form) {
-  await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
-    const data = new FormData(form);
-    const id = String(data.get('itemId') || '').trim();
-    const name = String(data.get('name') || '').trim();
-    const category = String(data.get('category') || 'Finalizadores');
-    const price = Math.max(0, Number(data.get('price')) || 0);
-    const availability = String(data.get('availability') || 'in_stock');
-    const description = String(data.get('description') || '').trim();
+  const submitBtn = form.querySelector('button[type="submit"]');
+  await withBusyLock('save-product', submitBtn, async () => {
+    await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
+      const data = new FormData(form);
+      const id = String(data.get('itemId') || '').trim();
+      const name = String(data.get('name') || '').trim();
+      const category = String(data.get('category') || 'Finalizadores');
+      const price = Math.max(0, Number(data.get('price')) || 0);
+      const availability = String(data.get('availability') || 'in_stock');
+      const description = String(data.get('description') || '').trim();
 
-    if (!name) {
-      showToast('Informe o nome do produto.', 'warning');
-      return;
-    }
+      if (!name) {
+        showToast('Informe o nome do produto.', 'warning');
+        return;
+      }
 
-    if (id) {
-      await updateProductInDb(supabase, id, { name, category, price, availability, description });
-      showToast('Produto atualizado com sucesso.', 'success');
-    } else {
-      await createProductInDb(supabase, state.shop.id, {
-        name,
-        category,
-        price,
-        availability,
-        description,
-      });
-      showToast('Novo produto adicionado.', 'success');
-    }
+      if (id) {
+        await updateProductInDb(supabase, id, {
+          name,
+          category,
+          price,
+          availability,
+          description,
+        });
+        showToast('Produto atualizado com sucesso.', 'success');
+      } else {
+        await createProductInDb(supabase, state.shop.id, {
+          name,
+          category,
+          price,
+          availability,
+          description,
+        });
+        showToast('Novo produto adicionado.', 'success');
+      }
 
-    closeModal();
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+      closeModal();
+      await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+    });
   });
 }
 
@@ -711,12 +941,14 @@ async function handleDeleteProduct(id) {
     const product = state.products.find((p) => p.id === id);
     if (!product) return;
 
-    pendingConfirmHandler = async () => {
-      await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
-        await deleteProductInDb(supabase, id);
-        closeModal();
-        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-        showToast(`Produto "${product.name}" excluído.`, 'info');
+    pendingConfirmHandler = async (confirmBtn) => {
+      await withBusyLock(`delete-product-${id}`, confirmBtn, async () => {
+        await runAction(ACTIONS.MANAGE_PRODUCTS, async () => {
+          await deleteProductInDb(supabase, id);
+          closeModal();
+          await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+          showToast(`Produto "${product.name}" excluído.`, 'info');
+        });
       });
     };
 
@@ -729,46 +961,63 @@ async function handleDeleteProduct(id) {
 }
 
 async function handleCustomizeFormSubmit(form) {
-  await runAction(ACTIONS.UPDATE_SHOP, async () => {
-    const data = new FormData(form);
-    const name = String(data.get('name') || '').trim();
-    if (!name) {
-      showToast('O nome da barbearia não pode ficar vazio.', 'warning');
-      return;
-    }
+  const submitBtn = document.getElementById('btn-save-customize');
+  await withBusyLock('save-customize', submitBtn, async () => {
+    await runAction(ACTIONS.UPDATE_SHOP, async () => {
+      const data = new FormData(form);
+      const name = String(data.get('name') || '').trim();
+      if (!name) {
+        showToast('O nome da barbearia não pode ficar vazio.', 'warning');
+        return;
+      }
 
-    state.shop.name = name;
-    state.shop.hours = String(data.get('hours') || '').trim();
-    state.shop.slogan = String(data.get('slogan') || '').trim();
-    state.shop.address = String(data.get('address') || '').trim();
-    state.shop.phone = String(data.get('phone') || '').trim();
-    state.shop.barbersCount = Math.min(20, Math.max(1, Math.floor(Number(data.get('barbersCount')) || 1)));
-    state.shop.isOpen = String(data.get('isOpen')) === 'true';
-    state.shop.showProducts = Boolean(data.get('showProducts'));
+      // B-02: Build patch without mutating state.shop prior to DB confirmation
+      const nextPatch = {
+        ...state.shop,
+        name,
+        hours: String(data.get('hours') || '').trim(),
+        slogan: String(data.get('slogan') || '').trim(),
+        address: String(data.get('address') || '').trim(),
+        phone: String(data.get('phone') || '').trim(),
+        barbersCount: Math.min(
+          20,
+          Math.max(1, Math.floor(Number(data.get('barbersCount')) || 1))
+        ),
+        isOpen: String(data.get('isOpen')) === 'true',
+        showProducts: Boolean(data.get('showProducts')),
+      };
 
-    const ok = await saveState(state, supabase);
-    if (!ok) {
-      throw new Error('Não foi possível salvar as configurações no Supabase.');
-    }
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-    showToast('Personalização salva com sucesso!', 'success');
+      await updateBarbershopInDb(supabase, state.shop.id, nextPatch);
+      isCustomizeFormDirty = false;
+      await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+      showToast('Personalização salva com sucesso!', 'success');
+    });
   });
 }
 
 async function handleAvatarUpload(file) {
   if (!file) return;
-  await runAction(ACTIONS.UPDATE_SHOP, async () => {
-    const blob = await processAvatarBlob(file, 256);
-    await uploadShopLogoToStorage(supabase, state.shop.id, blob);
-    await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-    showToast('Ícone enviado ao Supabase Storage com sucesso!', 'success');
+  await withBusyLock('upload-avatar', null, async () => {
+    await runAction(ACTIONS.UPDATE_SHOP, async () => {
+      const blob = await processAvatarBlob(file, 256);
+      await uploadShopLogoToStorage(supabase, state.shop.id, blob, {
+        previousLogoUrl: state.shop.logoUrl,
+      });
+      await reloadCurrentShop({
+        barbershopId: state.shop.id,
+        silent: true,
+        preserveCustomizeForm: true,
+      });
+      showToast('Ícone enviado ao Supabase Storage com sucesso!', 'success');
+    });
   });
 }
 
 async function handleStartSubscriptionCheckout(plan) {
+  if (billingBusy) return;
   await runAction(ACTIONS.MANAGE_BILLING, async () => {
     billingBusy = true;
-    renderAll();
+    renderAll({ preserveCustomizeForm: true });
     try {
       const result = await startStripeCheckout(supabase, { plan });
       if (result.sandboxSimulated) {
@@ -779,18 +1028,22 @@ async function handleStartSubscriptionCheckout(plan) {
         );
         return;
       }
+      if (!isSafeStripeRedirectUrl(result.url)) {
+        throw new Error('Redirecionamento bloqueado: domínio do Stripe inválido.');
+      }
       window.location.assign(result.url);
     } finally {
       billingBusy = false;
-      renderAll();
+      renderAll({ preserveCustomizeForm: true });
     }
   });
 }
 
 async function handleOpenBillingPortal() {
+  if (billingBusy) return;
   await runAction(ACTIONS.MANAGE_BILLING, async () => {
     billingBusy = true;
-    renderAll();
+    renderAll({ preserveCustomizeForm: true });
     try {
       const result = await openStripeCustomerPortal(supabase);
       if (result.sandboxSimulated) {
@@ -800,12 +1053,48 @@ async function handleOpenBillingPortal() {
         );
         return;
       }
+      if (!isSafeStripeRedirectUrl(result.url)) {
+        throw new Error('Redirecionamento bloqueado: domínio do portal Stripe inválido.');
+      }
       window.location.assign(result.url);
     } finally {
       billingBusy = false;
-      renderAll();
+      renderAll({ preserveCustomizeForm: true });
     }
   });
+}
+
+function startCheckoutActivationPolling() {
+  if (checkoutPollTimer) {
+    clearTimeout(checkoutPollTimer);
+    checkoutPollTimer = null;
+  }
+  if (hasLoadedShop && isSubscriptionActive(state.shop)) {
+    return;
+  }
+
+  let attempts = 0;
+  const maxAttempts = 8;
+
+  const pollStep = async () => {
+    attempts += 1;
+    await reloadCurrentShop({
+      ...buildReloadTarget({ silent: true }),
+      preserveCustomizeForm: true,
+    });
+    if (hasLoadedShop && isSubscriptionActive(state.shop)) {
+      checkoutPollTimer = null;
+      showToast('Assinatura ativada! Sua barbearia já está liberada.', 'success');
+      return;
+    }
+    if (attempts < maxAttempts) {
+      checkoutPollTimer = setTimeout(pollStep, 1500);
+    } else {
+      checkoutPollTimer = null;
+    }
+  };
+
+  checkoutPollTimer = setTimeout(pollStep, 1500);
 }
 
 function checkCheckoutReturnParams() {
@@ -818,6 +1107,7 @@ function checkCheckoutReturnParams() {
 
   if (checkoutParam === 'success') {
     showToast('Pagamento confirmado no Stripe! Sincronizando status da assinatura...', 'success');
+    startCheckoutActivationPolling();
   } else if (checkoutParam === 'canceled') {
     showToast('Checkout do Stripe cancelado.', 'info');
   }
@@ -851,6 +1141,7 @@ function bindEvents() {
       cleanUrl.searchParams.delete('barbearia');
       window.history.replaceState({}, '', cleanUrl.toString());
       ownerPreviewingAsClient = false;
+      isCustomizeFormDirty = false;
       await reloadCurrentShop({ slug: null, ownerId: sessionUser?.id || null });
       return;
     }
@@ -914,6 +1205,7 @@ function bindEvents() {
     if (target.closest('#btn-activate-sandbox')) {
       const url = new URL(window.location.href);
       url.searchParams.set('sandbox', '1');
+      url.searchParams.set('slug', 'barbearia-navalha-brasa');
       window.history.replaceState({}, '', url.toString());
       resetSupabaseClientCache();
       await bootstrapSupabaseApp();
@@ -921,18 +1213,33 @@ function bindEvents() {
       return;
     }
 
-    if (target.closest('#btn-empty-open-auth')) {
+    if (target.closest('#btn-landing-demo-shop')) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('slug', 'barbearia-navalha-brasa');
+      window.history.replaceState({}, '', url.toString());
+      await reloadCurrentShop({ slug: 'barbearia-navalha-brasa' });
+      return;
+    }
+
+    if (target.closest('#btn-landing-signup') || target.closest('#btn-empty-open-auth')) {
       openAuthModal({ mode: 'signup', isSandbox: Boolean(supabase?.isSandbox) });
       return;
     }
 
-    if (target.closest('#btn-retry-connection')) {
-      await reloadCurrentShop({ barbershopId: state?.shop?.id || null });
+    if (target.closest('#btn-landing-login')) {
+      openAuthModal({ mode: 'login', isSandbox: Boolean(supabase?.isSandbox) });
       return;
     }
 
-    if (target.closest('#btn-toggle-queue-open') || target.closest('#btn-banner-reopen-queue')) {
-      await handleToggleQueueOpen();
+    if (target.closest('#btn-retry-connection')) {
+      await reloadCurrentShop(buildReloadTarget({ silent: false }));
+      return;
+    }
+
+    const toggleOpenBtn =
+      target.closest('#btn-toggle-queue-open') || target.closest('#btn-banner-reopen-queue');
+    if (toggleOpenBtn) {
+      await handleToggleQueueOpen(toggleOpenBtn);
       return;
     }
 
@@ -941,30 +1248,45 @@ function bindEvents() {
       return;
     }
 
-    if (target.closest('#btn-customize-reset-avatar')) {
-      await runAction(ACTIONS.UPDATE_SHOP, async () => {
-        await clearShopLogoInDb(supabase, state.shop.id);
-        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-        showToast('Ícone padrão restaurado.', 'info');
+    const resetAvatarBtn = target.closest('#btn-customize-reset-avatar');
+    if (resetAvatarBtn) {
+      await withBusyLock('reset-avatar', resetAvatarBtn, async () => {
+        await runAction(ACTIONS.UPDATE_SHOP, async () => {
+          await clearShopLogoInDb(supabase, state.shop.id, {
+            previousLogoUrl: state.shop.logoUrl,
+          });
+          await reloadCurrentShop({
+            barbershopId: state.shop.id,
+            silent: true,
+            preserveCustomizeForm: true,
+          });
+          showToast('Ícone padrão restaurado.', 'info');
+        });
       });
       return;
     }
 
-    if (target.closest('#btn-toggle-products-visibility')) {
-      await runAction(ACTIONS.UPDATE_SHOP, async () => {
-        state.shop.showProducts = !state.shop.showProducts;
-        const ok = await saveState(state, supabase);
-        if (!ok) {
-          state.shop.showProducts = !state.shop.showProducts;
-          throw new Error('Falha ao atualizar exibição da aba Produtos.');
-        }
-        await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
-        showToast(
-          state.shop.showProducts
-            ? 'Aba Produtos agora está visível para clientes.'
-            : 'Aba Produtos oculta para clientes.',
-          'info'
-        );
+    const toggleProductsBtn = target.closest('#btn-toggle-products-visibility');
+    if (toggleProductsBtn) {
+      await withBusyLock('toggle-products', toggleProductsBtn, async () => {
+        await runAction(ACTIONS.UPDATE_SHOP, async () => {
+          const nextShow = !state.shop.showProducts;
+          await updateBarbershopInDb(supabase, state.shop.id, {
+            ...state.shop,
+            showProducts: nextShow,
+          });
+          await reloadCurrentShop({
+            barbershopId: state.shop.id,
+            silent: true,
+            preserveCustomizeForm: true,
+          });
+          showToast(
+            state.shop.showProducts
+              ? 'Aba Produtos agora está visível para clientes.'
+              : 'Aba Produtos oculta para clientes.',
+            'info'
+          );
+        });
       });
       return;
     }
@@ -973,17 +1295,25 @@ function bindEvents() {
     if (swatchBtn) {
       const colorId = swatchBtn.dataset.accentColor;
       if (ACCENT_PALETTE[colorId]) {
-        await runAction(ACTIONS.UPDATE_SHOP, async () => {
-          const prevColor = state.shop.accentColor;
-          state.shop.accentColor = colorId;
-          applyBrandTheme(colorId);
-          const ok = await saveState(state, supabase);
-          if (!ok) {
-            state.shop.accentColor = prevColor;
-            applyBrandTheme(prevColor);
-            throw new Error('Falha ao salvar cor da marca.');
-          }
-          await reloadCurrentShop({ barbershopId: state.shop.id, silent: true });
+        await withBusyLock('accent-swatch', swatchBtn, async () => {
+          await runAction(ACTIONS.UPDATE_SHOP, async () => {
+            const prevColor = state.shop.accentColor;
+            applyBrandTheme(colorId);
+            try {
+              await updateBarbershopInDb(supabase, state.shop.id, {
+                ...state.shop,
+                accentColor: colorId,
+              });
+              await reloadCurrentShop({
+                barbershopId: state.shop.id,
+                silent: true,
+                preserveCustomizeForm: true,
+              });
+            } catch (err) {
+              applyBrandTheme(prevColor);
+              throw err;
+            }
+          });
         });
       }
       return;
@@ -1019,10 +1349,10 @@ function bindEvents() {
         await handleOpenBillingPortal();
         break;
       case 'call-queue':
-        await handleCallCustomer(id);
+        await handleCallCustomer(id, actionBtn);
         break;
       case 'complete-queue':
-        await handleCompleteCustomer(id);
+        await handleCompleteCustomer(id, actionBtn);
         break;
       case 'remove-queue':
         await handleRemoveCustomer(id);
@@ -1034,7 +1364,7 @@ function bindEvents() {
         }
         selectedQueueServiceId = id;
         activeTab = 'queue';
-        renderAll();
+        renderAll({ preserveCustomizeForm: true });
         const joinSection = document.getElementById('queue-join-section');
         joinSection?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         document.getElementById('queue-customer-name')?.focus();
@@ -1069,12 +1399,30 @@ function bindEvents() {
     }
   });
 
-  // Customize form submission
-  document.getElementById('tab-panel-customize')?.addEventListener('submit', async (e) => {
+  // Customize form dirty tracking & submission (B-02)
+  const customizePanel = document.getElementById('tab-panel-customize');
+  const markCustomizeDirty = (e) => {
+    if (e.target.closest?.('#customize-shop-form')) {
+      isCustomizeFormDirty = true;
+    }
+  };
+  customizePanel?.addEventListener('input', markCustomizeDirty);
+  customizePanel?.addEventListener('change', markCustomizeDirty);
+
+  customizePanel?.addEventListener('submit', async (e) => {
     if (e.target.getAttribute?.('id') === 'customize-shop-form') {
       e.preventDefault();
       await handleCustomizeFormSubmit(e.target);
     }
+  });
+
+  // Legal footer links (Termos de Uso & Política de Privacidade LGPD)
+  document.getElementById('site-legal-footer')?.addEventListener('click', (e) => {
+    const legalBtn = e.target.closest('button[data-open-legal]');
+    if (!legalBtn) return;
+    openLegalModal({
+      doc: legalBtn.dataset.openLegal || 'terms',
+    });
   });
 
   // Modal interactions
@@ -1083,6 +1431,15 @@ function bindEvents() {
     if (e.target === modalBackdrop || e.target.closest('[data-modal-close]')) {
       pendingConfirmHandler = null;
       closeModal();
+      return;
+    }
+
+    const legalBtn = e.target.closest('button[data-open-legal]');
+    if (legalBtn) {
+      openLegalModal({
+        doc: legalBtn.dataset.openLegal || 'terms',
+        returnToAuthMode: legalBtn.dataset.legalReturn || null,
+      });
       return;
     }
 
@@ -1095,11 +1452,12 @@ function bindEvents() {
       return;
     }
 
-    if (e.target.closest('#btn-confirm-modal-action')) {
+    const confirmBtn = e.target.closest('#btn-confirm-modal-action');
+    if (confirmBtn) {
       if (typeof pendingConfirmHandler === 'function') {
         const handler = pendingConfirmHandler;
         pendingConfirmHandler = null;
-        await handler();
+        await handler(confirmBtn);
       }
       return;
     }
@@ -1135,6 +1493,9 @@ function bindEvents() {
     if (formId === 'modal-auth-form') {
       e.preventDefault();
       await handleAuthFormSubmit(e.target);
+    } else if (formId === 'modal-password-update-form') {
+      e.preventDefault();
+      await handlePasswordUpdateSubmit(e.target);
     } else if (formId === 'modal-service-form') {
       e.preventDefault();
       await handleSaveServiceForm(e.target);
@@ -1163,12 +1524,18 @@ function bindEvents() {
     if (supabase) {
       needsRealtimeResync = false;
       currentRealtimeShopId = null;
-      await reloadCurrentShop({ barbershopId: hasLoadedShop ? state?.shop?.id : null, silent: true });
+      await reloadCurrentShop({
+        ...buildReloadTarget({ silent: true }),
+        preserveCustomizeForm: true,
+      });
     }
   });
 }
 
 async function bootstrapSupabaseApp() {
+  authSubscription?.unsubscribe?.();
+  authSubscription = null;
+
   const allowSandbox = isSandboxRequested();
   supabase = getSupabaseClient({ allowSandbox });
 
@@ -1184,15 +1551,52 @@ async function bootstrapSupabaseApp() {
     return;
   }
 
+  let recoveryDetected = false;
+  if (typeof supabase.auth.handleAuthCallbackFromUrl === 'function') {
+    const cbRes = await supabase.auth.handleAuthCallbackFromUrl();
+    if (cbRes?.error) {
+      showToast(cbRes.error.message || 'Link de autenticação inválido ou expirado.', 'error');
+    } else if (cbRes?.data?.type === 'recovery') {
+      recoveryDetected = true;
+    }
+  }
+
   const { data: sessionData } = await supabase.auth.getSession();
   sessionUser = sessionData?.session?.user || null;
 
-  supabase.auth.onAuthStateChange((_event, nextSession) => {
+  if (sessionUser?.id && !extractRequestedSlug()) {
+    await ensureOwnerBarbershopExists(sessionUser).catch(() => {});
+  }
+
+  const subRes = supabase.auth.onAuthStateChange((event, nextSession) => {
+    const prevUid = sessionUser?.id || null;
     sessionUser = nextSession?.user || null;
+
+    if (event === 'PASSWORD_RECOVERY') {
+      openPasswordUpdateModal();
+      return;
+    }
+
+    if (event === 'SIGNED_OUT' && prevUid) {
+      ownerPreviewingAsClient = false;
+      isCustomizeFormDirty = false;
+      role = ROLES.CLIENT;
+      reloadCurrentShop({
+        slug: extractRequestedSlug(),
+        ownerId: null,
+        barbershopId: null,
+        silent: true,
+      });
+    }
   });
+  authSubscription = subRes?.data?.subscription || null;
 
   await reloadCurrentShop();
   checkCheckoutReturnParams();
+
+  if (recoveryDetected) {
+    openPasswordUpdateModal();
+  }
 }
 
 async function init() {

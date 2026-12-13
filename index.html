@@ -22,17 +22,6 @@
       rel="stylesheet"
     />
 
-    <script>
-      (function () {
-        var m = window.location.pathname.match(/^(.*)\/b\/[a-z0-9-]+\/?$/i);
-        if (m) {
-          var baseEl = document.createElement('base');
-          baseEl.href = (m[1] || '') + '/';
-          document.head.appendChild(baseEl);
-        }
-      })();
-    </script>
-
     <!-- Local Tailwind-compatible CSS & Theme Styles -->
     <link rel="stylesheet" href="./css/tailwind.css" />
     <link rel="stylesheet" href="./css/styles.css" />
@@ -97,7 +86,7 @@
               <div class="relative inline-block">
                 <img
                   id="shop-avatar-img"
-                  src=""
+                  src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="
                   alt="Ícone da barbearia"
                   class="h-24 w-24 rounded-full bg-[#1c1f27] object-cover ring-4 ring-brand ring-offset-4 ring-offset-[#14161b] shadow-xl sm:h-28 sm:w-28"
                 />
@@ -281,6 +270,31 @@
         </section>
       </div>
     </main>
+
+    <footer
+      id="site-legal-footer"
+      class="border-t border-white/10 px-4 py-4 text-center text-xs text-zinc-400"
+    >
+      <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-center gap-3 sm:justify-between">
+        <span>BarberQueue — Gestão de Fila &amp; Vitrine Digital</span>
+        <div class="flex flex-wrap items-center justify-center gap-4">
+          <button
+            type="button"
+            data-open-legal="terms"
+            class="text-xs text-zinc-400 underline transition hover:text-white"
+          >
+            Termos de Uso
+          </button>
+          <button
+            type="button"
+            data-open-legal="privacy"
+            class="text-xs text-zinc-400 underline transition hover:text-white"
+          >
+            Política de Privacidade (LGPD)
+          </button>
+        </div>
+      </div>
+    </footer>
 
     <!-- Accessible Modal Container (Auth, Service CRUD, Product CRUD, Confirmation, Public Link) -->
     <div

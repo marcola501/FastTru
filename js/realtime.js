@@ -1,5 +1,5 @@
 /**
- * Supabase Realtime subscription manager for live queue and barbershop updates (RF11).
+ * Supabase Realtime subscription manager using PII-free `public.shop_realtime_ticks` (RF11 / Pentest V-03).
  */
 
 export function subscribeToBarbershopRealtime(
@@ -19,25 +19,20 @@ export function subscribeToBarbershopRealtime(
       {
         event: '*',
         schema: 'public',
-        table: 'barbershops',
-        filter: `id=eq.${barbershopId}`,
-      },
-      (payload) => {
-        if (typeof onBarbershopChange === 'function') {
-          onBarbershopChange(payload);
-        }
-      }
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'queue_entries',
+        table: 'shop_realtime_ticks',
         filter: `barbershop_id=eq.${barbershopId}`,
       },
       (payload) => {
-        if (typeof onQueueChange === 'function') {
+        const source = payload?.new?.event_source || payload?.old?.event_source || 'queue';
+        if (source === 'queue') {
+          if (typeof onQueueChange === 'function') {
+            onQueueChange(payload);
+          } else if (typeof onBarbershopChange === 'function') {
+            onBarbershopChange(payload);
+          }
+        } else if (typeof onBarbershopChange === 'function') {
+          onBarbershopChange(payload);
+        } else if (typeof onQueueChange === 'function') {
           onQueueChange(payload);
         }
       }

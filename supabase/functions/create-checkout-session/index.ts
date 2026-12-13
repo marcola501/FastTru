@@ -10,6 +10,19 @@ import {
 
 const FN_NAME = 'create-checkout-session' as const;
 
+function isDbSubscriptionActive(
+  status: string | null | undefined,
+  periodEnd: string | null | undefined
+): boolean {
+  const normalized = String(status || 'inactive').toLowerCase();
+  if (normalized !== 'active' && normalized !== 'trialing') {
+    return false;
+  }
+  if (!periodEnd) return true;
+  const endMs = Date.parse(periodEnd);
+  return Number.isFinite(endMs) && endMs > Date.now();
+}
+
 Deno.serve(async (req: Request) => {
   const corsIntercept = handleCorsPreflightOrReject(req);
   if (corsIntercept) {
@@ -34,7 +47,7 @@ Deno.serve(async (req: Request) => {
         status: 500,
         message: 'Variáveis obrigatórias do servidor ausentes nos Secrets.',
       });
-      return jsonResponse({ error: 'Variáveis de ambiente do servidor incompletas.' }, 500, req);
+      return jsonResponse({ error: 'Configuração interna do servidor indisponível.' }, 500, req);
     }
 
     const authHeader = req.headers.get('Authorization');
@@ -65,8 +78,12 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Sessão inválida ou expirada.' }, 401, req);
     }
 
-    const payload = await req.json().catch(() => ({}));
-    const plan = payload?.plan === 'yearly' ? 'yearly' : 'monthly';
+    const payload = await req.json().catch(() => null);
+    if (!payload || (payload.plan !== 'monthly' && payload.plan !== 'yearly')) {
+      return jsonResponse({ error: 'Plano inválido. Escolha "monthly" ou "yearly".' }, 400, req);
+    }
+
+    const plan: 'monthly' | 'yearly' = payload.plan;
     const priceId = plan === 'yearly' ? yearlyPriceId : monthlyPriceId;
 
     if (!priceId) {
@@ -76,17 +93,15 @@ Deno.serve(async (req: Request) => {
         status: 500,
         message: `${missingKey} não configurado nos Secrets.`,
       });
-      return jsonResponse(
-        { error: `${missingKey} não configurado nos Secrets do Supabase.` },
-        500,
-        req
-      );
+      return jsonResponse({ error: 'Plano temporariamente indisponível no servidor.' }, 500, req);
     }
 
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey);
     const { data: shop, error: shopError } = await supabaseAdmin
       .from('barbershops')
-      .select('id, owner_id, name, slug, stripe_customer_id')
+      .select(
+        'id, owner_id, name, slug, stripe_customer_id, stripe_subscription_id, subscription_status, current_period_end'
+      )
       .eq('owner_id', user.id)
       .single();
 
@@ -99,27 +114,64 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Barbearia não encontrada para este proprietário.' }, 404, req);
     }
 
+    // V-05: Block duplicate subscription creation when already active in DB
+    if (isDbSubscriptionActive(shop.subscription_status, shop.current_period_end)) {
+      return jsonResponse(
+        {
+          error:
+            'Sua barbearia já possui uma assinatura ativa. Use o Stripe Customer Portal para gerenciar ou trocar de plano.',
+        },
+        409,
+        req
+      );
+    }
+
     const stripe = new Stripe(stripeSecretKey, {
       apiVersion: '2024-06-20',
     });
 
     let customerId = shop.stripe_customer_id as string | null;
     if (!customerId) {
-      const customer = await stripe.customers.create({
-        email: user.email,
-        name: shop.name,
-        metadata: {
-          barbershop_id: shop.id,
-          owner_id: user.id,
-          slug: shop.slug,
+      const customer = await stripe.customers.create(
+        {
+          email: user.email,
+          name: shop.name,
+          metadata: {
+            barbershop_id: shop.id,
+            owner_id: user.id,
+            slug: shop.slug,
+          },
         },
-      });
+        {
+          idempotencyKey: `customer-${shop.id}`,
+        }
+      );
       customerId = customer.id;
 
-      await supabaseAdmin
+      const { error: updateCustomerError } = await supabaseAdmin
         .from('barbershops')
         .update({ stripe_customer_id: customerId })
         .eq('id', shop.id);
+
+      if (updateCustomerError) {
+        throw updateCustomerError;
+      }
+    } else {
+      // V-05: Confirm on Stripe API that no active/trialing subscription already exists
+      const [activeSubs, trialingSubs] = await Promise.all([
+        stripe.subscriptions.list({ customer: customerId, status: 'active', limit: 1 }),
+        stripe.subscriptions.list({ customer: customerId, status: 'trialing', limit: 1 }),
+      ]);
+      if (activeSubs.data.length > 0 || trialingSubs.data.length > 0) {
+        return jsonResponse(
+          {
+            error:
+              'Já existe uma assinatura ativa vinculada à sua conta no Stripe. Abra o Stripe Customer Portal para alterar o plano.',
+          },
+          409,
+          req
+        );
+      }
     }
 
     const baseReturnUrl = resolveSafeReturnUrl(payload?.returnUrl, req.headers.get('origin'));
@@ -168,6 +220,10 @@ Deno.serve(async (req: Request) => {
       status: 500,
       message: safeMsg,
     });
-    return jsonResponse({ error: safeMsg }, 500, req);
+    return jsonResponse(
+      { error: 'Não foi possível iniciar o checkout no momento. Tente novamente em instantes.' },
+      500,
+      req
+    );
   }
 });

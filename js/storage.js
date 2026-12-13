@@ -11,12 +11,16 @@ import { getSupabaseConfig } from './config.js';
 import { slugify } from './queueAlgorithm.js';
 
 /**
- * Supabase Postgres + Storage repository layer (RF10 / RF12 / RNF07).
- *
- * Maps relational rows (`barbershops`, `services`, `products`, `queue_entries`)
- * to the clean domain model (`shop`, `services`, `products`, `queue`, `stats`)
- * while strictly omitting billing columns from all client writes.
+ * Supabase Postgres + RPC + Storage repository layer (RF10 / RF12 / RNF07 / Pentest V-01..V-10, B-01..B-03).
  */
+
+const SAFE_STORAGE_LOGO_RE =
+  /^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\/shop-logos\/([0-9a-f-]{36}\/[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i;
+
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+const INVISIBLE_UNICODE_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+const CONTROL_AND_ANGLE_RE = /[\u0000-\u001F\u007F-\u009F<>]+/g;
 
 let memoryStateFallback = null;
 let memoryTicketsFallback = [];
@@ -37,6 +41,28 @@ function resolveKeyValueBackend(storageBackend) {
   return null;
 }
 
+export function isSafeLogoUrl(url, { allowDataUrl = false } = {}) {
+  if (url === null || url === undefined || url === '') return false;
+  const str = String(url).trim();
+  if (SAFE_STORAGE_LOGO_RE.test(str)) return true;
+  if (allowDataUrl && SAFE_RASTER_DATA_URL_RE.test(str)) return true;
+  return false;
+}
+
+export function extractStoragePathFromPublicUrl(url, bucket = 'shop-logos') {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  const marker = `/storage/v1/object/public/${encodeURIComponent(bucket)}/`;
+  const idx = url.indexOf(marker);
+  if (idx === -1) return null;
+  const rawPath = url.slice(idx + marker.length).split('?')[0];
+  if (!rawPath) return null;
+  return rawPath
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => decodeURIComponent(seg))
+    .join('/');
+}
+
 export function getStartOfLocalDayIso(nowMs = Date.now()) {
   const d = new Date(nowMs);
   d.setHours(0, 0, 0, 0);
@@ -53,46 +79,57 @@ export function mapBarbershopRowToShop(row) {
       slug: slugify(defaults.name),
       logoUrl: null,
       stripeCustomerId: null,
+      stripeSubscriptionId: null,
       subscriptionStatus: 'inactive',
       subscriptionPlan: null,
       currentPeriodEnd: null,
+      isAvailable: false,
     };
   }
 
   const theme = ACCENT_PALETTE[row.theme_id] ? row.theme_id : defaults.accentColor;
-  const logoUrl = typeof row.logo_url === 'string' && row.logo_url.trim() ? row.logo_url.trim() : null;
+  const rawLogo = typeof row.logo_url === 'string' ? row.logo_url.trim() : '';
+  const logoUrl = isSafeLogoUrl(rawLogo, { allowDataUrl: false }) ? rawLogo : null;
+  const hasBillingColumn = row.subscription_status !== undefined;
 
   return {
     id: String(row.id || ''),
     ownerId: row.owner_id ? String(row.owner_id) : null,
-    slug: typeof row.slug === 'string' && row.slug.trim() ? row.slug.trim() : slugify(row.name || defaults.name),
+    slug:
+      typeof row.slug === 'string' && row.slug.trim()
+        ? row.slug.trim()
+        : slugify(row.name || defaults.name),
     name: typeof row.name === 'string' && row.name.trim() ? row.name.trim() : defaults.name,
     slogan: typeof row.slogan === 'string' ? row.slogan : '',
     address: typeof row.address === 'string' ? row.address : '',
     phone: typeof row.phone === 'string' ? row.phone : '',
     hours: typeof row.hours === 'string' ? row.hours : defaults.hours,
-    barbersCount: Math.min(20, Math.max(1, Math.floor(Number(row.barbers_count) || defaults.barbersCount))),
+    barbersCount: Math.min(
+      20,
+      Math.max(1, Math.floor(Number(row.barbers_count) || defaults.barbersCount))
+    ),
     isOpen: typeof row.is_open === 'boolean' ? row.is_open : true,
     accentColor: theme,
     avatarDataUrl: logoUrl,
     logoUrl,
     showProducts: typeof row.show_products_tab === 'boolean' ? row.show_products_tab : true,
     stripeCustomerId: row.stripe_customer_id || null,
-    subscriptionStatus: row.subscription_status || 'inactive',
+    stripeSubscriptionId: row.stripe_subscription_id || null,
+    subscriptionStatus: hasBillingColumn ? row.subscription_status || 'inactive' : null,
     subscriptionPlan: row.subscription_plan || null,
     currentPeriodEnd: row.current_period_end || null,
+    isAvailable: typeof row.is_available === 'boolean' ? row.is_available : undefined,
   };
 }
 
 export function buildSafeShopUpdatePayload(shop) {
-  // SECURITY (RNF07 / RNF09): Never include stripe_customer_id, subscription_status,
-  // subscription_plan, current_period_end, or owner_id in client updates.
+  // SECURITY (RNF07 / RNF09 / V-05 / V-09 / V-10): Never include billing or owner columns.
   const payload = {
-    name: String(shop.name || '').trim() || 'Barbearia',
-    slogan: String(shop.slogan ?? '').trim(),
-    address: String(shop.address ?? '').trim(),
-    phone: String(shop.phone ?? '').trim(),
-    hours: String(shop.hours ?? '').trim(),
+    name: String(shop.name || '').trim().slice(0, 80) || 'Barbearia',
+    slogan: String(shop.slogan ?? '').trim().slice(0, 140),
+    address: String(shop.address ?? '').trim().slice(0, 160),
+    phone: String(shop.phone ?? '').trim().slice(0, 40),
+    hours: String(shop.hours ?? '').trim().slice(0, 80),
     barbers_count: Math.min(20, Math.max(1, Math.floor(Number(shop.barbersCount) || 1))),
     is_open: Boolean(shop.isOpen),
     theme_id: ACCENT_PALETTE[shop.accentColor] ? shop.accentColor : 'amber',
@@ -103,14 +140,22 @@ export function buildSafeShopUpdatePayload(shop) {
     payload.slug = slugify(shop.slug);
   }
   if (shop.logoUrl !== undefined || shop.avatarDataUrl !== undefined) {
-    payload.logo_url = shop.logoUrl ?? shop.avatarDataUrl ?? null;
+    const candidateLogo = shop.logoUrl ?? shop.avatarDataUrl ?? null;
+    if (candidateLogo !== null && candidateLogo !== '') {
+      if (!isSafeLogoUrl(candidateLogo, { allowDataUrl: false })) {
+        throw new Error('URL de logo inválida: permitido apenas bucket público shop-logos.');
+      }
+      payload.logo_url = String(candidateLogo).trim();
+    } else {
+      payload.logo_url = null;
+    }
   }
 
   return payload;
 }
 
 export function mapRowsToAppState(
-  { shopRow, serviceRows = [], productRows = [], queueRows = [] },
+  { shopRow, serviceRows = [], productRows = [], queueRows = [], statsError = false },
   nowMs = Date.now()
 ) {
   const shop = mapBarbershopRowToShop(shopRow);
@@ -144,9 +189,30 @@ export function mapRowsToAppState(
 
   for (const q of Array.isArray(queueRows) ? queueRows : []) {
     const srv = q.service_id ? serviceById.get(String(q.service_id)) : null;
-    const price = srv ? srv.price : 0;
-    const durationMin = srv ? srv.durationMin : 30;
-    const serviceName = srv ? srv.name : 'Corte';
+
+    // B-01: Prefer immutable snapshots captured at queue entry time
+    const hasPriceSnapshot =
+      q.service_price_snapshot !== null &&
+      q.service_price_snapshot !== undefined &&
+      Number.isFinite(Number(q.service_price_snapshot));
+    const hasDurationSnapshot =
+      q.service_duration_snapshot !== null &&
+      q.service_duration_snapshot !== undefined &&
+      Number.isFinite(Number(q.service_duration_snapshot));
+    const hasNameSnapshot =
+      typeof q.service_name_snapshot === 'string' && q.service_name_snapshot.trim() !== '';
+
+    const price = hasPriceSnapshot ? Math.max(0, Number(q.service_price_snapshot)) : srv ? srv.price : 0;
+    const durationMin = hasDurationSnapshot
+      ? Math.max(1, Math.round(Number(q.service_duration_snapshot)))
+      : srv
+      ? srv.durationMin
+      : 30;
+    const serviceName = hasNameSnapshot
+      ? q.service_name_snapshot.trim()
+      : srv
+      ? srv.name
+      : 'Corte';
 
     if (q.status === 'waiting' || q.status === 'in_service') {
       const joinedMs = q.joined_at ? Date.parse(String(q.joined_at)) : nowMs;
@@ -182,33 +248,12 @@ export function mapRowsToAppState(
     stats: {
       completedToday,
       revenueToday,
+      statsError: Boolean(statsError),
     },
   };
 }
 
-export async function fetchBarbershopState(
-  supabase,
-  { slug = null, ownerId = null, barbershopId = null, includeTodayStats = false } = {}
-) {
-  let shopQuery = supabase.from('barbershops').select('*');
-  if (barbershopId) {
-    shopQuery = shopQuery.eq('id', barbershopId).maybeSingle();
-  } else if (slug) {
-    shopQuery = shopQuery.eq('slug', slug).maybeSingle();
-  } else if (ownerId) {
-    shopQuery = shopQuery.eq('owner_id', ownerId).maybeSingle();
-  } else {
-    shopQuery = shopQuery.order('created_at', { ascending: true }).limit(1).maybeSingle();
-  }
-
-  const { data: shopRow, error: shopError } = await shopQuery;
-  if (shopError) {
-    throw shopError;
-  }
-  if (!shopRow) {
-    return null;
-  }
-
+async function fetchOwnerShopDetails(supabase, shopRow, includeTodayStats) {
   const shopId = shopRow.id;
   const startIso = getStartOfLocalDayIso();
 
@@ -247,6 +292,7 @@ export async function fetchBarbershopState(
   if (productsRes.error) throw productsRes.error;
   if (activeQueueRes.error) throw activeQueueRes.error;
 
+  const statsError = Boolean(includeTodayStats && completedQueueRes.error);
   const combinedQueueRows = [
     ...(activeQueueRes.data || []),
     ...(!completedQueueRes.error && Array.isArray(completedQueueRes.data)
@@ -259,41 +305,119 @@ export async function fetchBarbershopState(
     serviceRows: servicesRes.data || [],
     productRows: productsRes.data || [],
     queueRows: combinedQueueRows,
+    statsError,
   });
 }
 
-export async function createBarbershopForOwner(supabase, { ownerId, shopName }) {
-  const cleanName = String(shopName || '').trim() || 'Minha Barbearia';
-  const baseSlug = slugify(cleanName);
+async function fetchPublicShopBundle(supabase, slug) {
+  if (typeof supabase.rpc !== 'function') {
+    throw new Error('Cliente Supabase sem suporte a RPC para consulta pública segura.');
+  }
+  const cleanSlug = slugify(slug);
+  if (!cleanSlug) return null;
 
-  const { data: existingSlug } = await supabase
-    .from('barbershops')
-    .select('id')
-    .eq('slug', baseSlug)
-    .maybeSingle();
-
-  const finalSlug = existingSlug
-    ? `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`
-    : baseSlug;
-
-  const { data, error } = await supabase
-    .from('barbershops')
-    .insert({
-      owner_id: ownerId,
-      slug: finalSlug,
-      name: cleanName,
-      slogan: 'Corte preciso, conversa boa e fila transparente.',
-      hours: 'Ter a Sáb · 09h às 20h',
-      barbers_count: 2,
-      is_open: true,
-      theme_id: 'amber',
-      show_products_tab: true,
-    })
-    .select('*')
-    .single();
-
+  const { data: bundle, error } = await supabase.rpc('get_public_shop_bundle', {
+    p_slug: cleanSlug,
+  });
   if (error) throw error;
-  return data;
+  if (!bundle || !bundle.shop) {
+    return null;
+  }
+
+  return mapRowsToAppState({
+    shopRow: bundle.shop,
+    serviceRows: bundle.services || [],
+    productRows: bundle.products || [],
+    queueRows: bundle.queue || [],
+    statsError: false,
+  });
+}
+
+export async function fetchBarbershopState(
+  supabase,
+  { slug = null, ownerId = null, barbershopId = null, includeTodayStats = false } = {}
+) {
+  // V-04: Never fallback to `.order('created_at').limit(1)` when no tenant identifier is given
+  if (!barbershopId && !ownerId && !slug) {
+    return null;
+  }
+
+  if (barbershopId || ownerId) {
+    let shopQuery = supabase.from('barbershops').select('*');
+    if (barbershopId) {
+      shopQuery = shopQuery.eq('id', barbershopId).maybeSingle();
+    } else {
+      shopQuery = shopQuery.eq('owner_id', ownerId).maybeSingle();
+    }
+
+    const { data: shopRow, error: shopError } = await shopQuery;
+    if (shopError) throw shopError;
+    if (!shopRow) return null;
+
+    return fetchOwnerShopDetails(supabase, shopRow, includeTodayStats);
+  }
+
+  // Public / slug resolution path (V-03):
+  // If user has an active session, check if they own this exact slug under owner-only RLS;
+  // otherwise read strictly via `get_public_shop_bundle` RPC (zero billing/PII exposure).
+  const sessionRes = await supabase.auth?.getSession?.();
+  const activeUid = sessionRes?.data?.session?.user?.id || null;
+  if (activeUid) {
+    const { data: ownedShop, error: ownedErr } = await supabase
+      .from('barbershops')
+      .select('*')
+      .eq('slug', slugify(slug))
+      .maybeSingle();
+    if (!ownedErr && ownedShop && String(ownedShop.owner_id) === String(activeUid)) {
+      return fetchOwnerShopDetails(supabase, ownedShop, true);
+    }
+  }
+
+  return fetchPublicShopBundle(supabase, slug);
+}
+
+export async function createBarbershopForOwner(supabase, { ownerId, shopName }) {
+  const cleanName = String(shopName || '').trim().slice(0, 80) || 'Minha Barbearia';
+  const baseSlug = slugify(cleanName) || 'barbearia';
+
+  // B-03: Retry up to 4 attempts on slug unique constraint conflict (23505)
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const candidateSlug =
+      attempt === 0
+        ? baseSlug
+        : `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
+
+    const { data, error } = await supabase
+      .from('barbershops')
+      .insert({
+        owner_id: ownerId,
+        slug: candidateSlug,
+        name: cleanName,
+        slogan: 'Corte preciso, conversa boa e fila transparente.',
+        hours: 'Ter a Sáb · 09h às 20h',
+        barbers_count: 2,
+        is_open: true,
+        theme_id: 'amber',
+        show_products_tab: true,
+      })
+      .select('*')
+      .single();
+
+    if (!error && data) {
+      return data;
+    }
+
+    lastError = error;
+    const isSlugConflict =
+      error?.code === '23505' ||
+      /slug.*uso|duplicate key|barbershops_slug_key/i.test(String(error?.message || ''));
+    if (!isSlugConflict) {
+      throw error;
+    }
+  }
+
+  throw lastError || new Error('Não foi possível gerar um endereço único para a barbearia.');
 }
 
 export async function updateBarbershopInDb(supabase, barbershopId, shopPatch) {
@@ -314,11 +438,11 @@ export async function createServiceInDb(supabase, barbershopId, service) {
     .from('services')
     .insert({
       barbershop_id: barbershopId,
-      name: String(service.name || '').trim(),
+      name: String(service.name || '').trim().slice(0, 80),
       category: SERVICE_CATEGORIES.includes(service.category) ? service.category : 'Cabelo',
       price: Math.max(0, Number(service.price) || 0),
       duration_min: Math.max(5, Math.min(240, Math.round(Number(service.durationMin) || 30))),
-      description: String(service.description || '').trim(),
+      description: String(service.description || '').trim().slice(0, 240),
     })
     .select('*')
     .single();
@@ -331,11 +455,11 @@ export async function updateServiceInDb(supabase, serviceId, service) {
   const { data, error } = await supabase
     .from('services')
     .update({
-      name: String(service.name || '').trim(),
+      name: String(service.name || '').trim().slice(0, 80),
       category: SERVICE_CATEGORIES.includes(service.category) ? service.category : 'Cabelo',
       price: Math.max(0, Number(service.price) || 0),
       duration_min: Math.max(5, Math.min(240, Math.round(Number(service.durationMin) || 30))),
-      description: String(service.description || '').trim(),
+      description: String(service.description || '').trim().slice(0, 240),
     })
     .eq('id', serviceId)
     .select('*')
@@ -355,11 +479,11 @@ export async function createProductInDb(supabase, barbershopId, product) {
     .from('products')
     .insert({
       barbershop_id: barbershopId,
-      name: String(product.name || '').trim(),
+      name: String(product.name || '').trim().slice(0, 80),
       category: PRODUCT_CATEGORIES.includes(product.category) ? product.category : 'Finalizadores',
       price: Math.max(0, Number(product.price) || 0),
       stock: PRODUCT_AVAILABILITY[product.availability] ? product.availability : 'in_stock',
-      description: String(product.description || '').trim(),
+      description: String(product.description || '').trim().slice(0, 240),
     })
     .select('*')
     .single();
@@ -372,11 +496,11 @@ export async function updateProductInDb(supabase, productId, product) {
   const { data, error } = await supabase
     .from('products')
     .update({
-      name: String(product.name || '').trim(),
+      name: String(product.name || '').trim().slice(0, 80),
       category: PRODUCT_CATEGORIES.includes(product.category) ? product.category : 'Finalizadores',
       price: Math.max(0, Number(product.price) || 0),
       stock: PRODUCT_AVAILABILITY[product.availability] ? product.availability : 'in_stock',
-      description: String(product.description || '').trim(),
+      description: String(product.description || '').trim().slice(0, 240),
     })
     .eq('id', productId)
     .select('*')
@@ -393,7 +517,8 @@ export async function deleteProductInDb(supabase, productId) {
 
 export function sanitizeQueueText(raw) {
   return String(raw ?? '')
-    .replace(/[\u0000-\u001F\u007F<>]+/g, ' ')
+    .replace(INVISIBLE_UNICODE_RE, '')
+    .replace(CONTROL_AND_ANGLE_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -415,8 +540,23 @@ export function validateAndSanitizeQueueEntry({ customerName, notes }) {
   };
 }
 
-export async function joinQueueInDb(supabase, { barbershopId, customerName, serviceId, notes }) {
+export async function joinQueueInDb(
+  supabase,
+  { slug = null, barbershopId = null, customerName, serviceId, notes }
+) {
   const { clientName, note } = validateAndSanitizeQueueEntry({ customerName, notes });
+
+  if (typeof supabase.rpc === 'function') {
+    const { data, error } = await supabase.rpc('join_public_queue', {
+      p_slug: slug ? slugify(slug) : null,
+      p_client_name: clientName,
+      p_service_id: serviceId,
+      p_note: note,
+      p_barbershop_id: barbershopId || null,
+    });
+    if (error) throw error;
+    return data;
+  }
 
   const { data, error } = await supabase
     .from('queue_entries')
@@ -435,12 +575,10 @@ export async function joinQueueInDb(supabase, { barbershopId, customerName, serv
 }
 
 export async function callCustomerInDb(supabase, entryId) {
+  // V-10 / B-01: Server trigger guard_queue_entry_update stamps started_at = now()
   const { data, error } = await supabase
     .from('queue_entries')
-    .update({
-      status: 'in_service',
-      started_at: new Date().toISOString(),
-    })
+    .update({ status: 'in_service' })
     .eq('id', entryId)
     .select('*')
     .single();
@@ -450,12 +588,10 @@ export async function callCustomerInDb(supabase, entryId) {
 }
 
 export async function completeCustomerInDb(supabase, entryId) {
+  // V-10 / B-01: Server trigger guard_queue_entry_update stamps completed_at = now()
   const { data, error } = await supabase
     .from('queue_entries')
-    .update({
-      status: 'completed',
-      completed_at: new Date().toISOString(),
-    })
+    .update({ status: 'completed' })
     .eq('id', entryId)
     .select('*')
     .single();
@@ -467,10 +603,7 @@ export async function completeCustomerInDb(supabase, entryId) {
 export async function removeCustomerInDb(supabase, entryId) {
   const { data, error } = await supabase
     .from('queue_entries')
-    .update({
-      status: 'removed',
-      completed_at: new Date().toISOString(),
-    })
+    .update({ status: 'removed' })
     .eq('id', entryId)
     .select('*')
     .single();
@@ -479,8 +612,23 @@ export async function removeCustomerInDb(supabase, entryId) {
   return data;
 }
 
-export async function uploadShopLogoToStorage(supabase, barbershopId, blob) {
+export async function uploadShopLogoToStorage(
+  supabase,
+  barbershopId,
+  blob,
+  { previousLogoUrl = undefined } = {}
+) {
   const bucket = getSupabaseConfig().storageBucket || 'shop-logos';
+  let oldLogoUrl = previousLogoUrl;
+  if (oldLogoUrl === undefined) {
+    const { data: currentShop } = await supabase
+      .from('barbershops')
+      .select('logo_url')
+      .eq('id', barbershopId)
+      .maybeSingle();
+    oldLogoUrl = currentShop?.logo_url || null;
+  }
+
   const objectPath = `${barbershopId}/logo-${Date.now()}.jpg`;
 
   const { error: uploadError } = await supabase.storage.from(bucket).upload(objectPath, blob, {
@@ -492,8 +640,8 @@ export async function uploadShopLogoToStorage(supabase, barbershopId, blob) {
 
   const { data } = supabase.storage.from(bucket).getPublicUrl(objectPath);
   const publicUrl = data?.publicUrl;
-  if (!publicUrl) {
-    throw new Error('Não foi possível obter a URL pública do ícone enviado.');
+  if (!publicUrl || !isSafeLogoUrl(publicUrl, { allowDataUrl: false })) {
+    throw new Error('Não foi possível obter uma URL pública segura do ícone enviado.');
   }
 
   const { error: updateError } = await supabase
@@ -504,10 +652,35 @@ export async function uploadShopLogoToStorage(supabase, barbershopId, blob) {
     .single();
 
   if (updateError) throw updateError;
+
+  // V-09: Clean up previous logo object in Storage to prevent orphan accumulation
+  const oldPath = extractStoragePathFromPublicUrl(oldLogoUrl, bucket);
+  if (oldPath && oldPath !== objectPath && oldPath.startsWith(`${barbershopId}/`)) {
+    await supabase.storage
+      .from(bucket)
+      .remove([oldPath])
+      .catch(() => {});
+  }
+
   return publicUrl;
 }
 
-export async function clearShopLogoInDb(supabase, barbershopId) {
+export async function clearShopLogoInDb(
+  supabase,
+  barbershopId,
+  { previousLogoUrl = undefined } = {}
+) {
+  const bucket = getSupabaseConfig().storageBucket || 'shop-logos';
+  let oldLogoUrl = previousLogoUrl;
+  if (oldLogoUrl === undefined) {
+    const { data: currentShop } = await supabase
+      .from('barbershops')
+      .select('logo_url')
+      .eq('id', barbershopId)
+      .maybeSingle();
+    oldLogoUrl = currentShop?.logo_url || null;
+  }
+
   const { error } = await supabase
     .from('barbershops')
     .update({ logo_url: null })
@@ -516,6 +689,14 @@ export async function clearShopLogoInDb(supabase, barbershopId) {
     .single();
 
   if (error) throw error;
+
+  const oldPath = extractStoragePathFromPublicUrl(oldLogoUrl, bucket);
+  if (oldPath && oldPath.startsWith(`${barbershopId}/`)) {
+    await supabase.storage
+      .from(bucket)
+      .remove([oldPath])
+      .catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -529,20 +710,27 @@ function normalizeLegacyState(raw) {
 
   const rawShop = raw.shop && typeof raw.shop === 'object' ? raw.shop : {};
   const shop = {
-    name: typeof rawShop.name === 'string' && rawShop.name.trim() ? rawShop.name.trim() : defaults.shop.name,
+    name:
+      typeof rawShop.name === 'string' && rawShop.name.trim()
+        ? rawShop.name.trim()
+        : defaults.shop.name,
     slogan: typeof rawShop.slogan === 'string' ? rawShop.slogan : defaults.shop.slogan,
     address: typeof rawShop.address === 'string' ? rawShop.address : defaults.shop.address,
     phone: typeof rawShop.phone === 'string' ? rawShop.phone : defaults.shop.phone,
     hours: typeof rawShop.hours === 'string' ? rawShop.hours : defaults.shop.hours,
-    barbersCount: Math.min(20, Math.max(1, Math.floor(Number(rawShop.barbersCount) || defaults.shop.barbersCount))),
+    barbersCount: Math.min(
+      20,
+      Math.max(1, Math.floor(Number(rawShop.barbersCount) || defaults.shop.barbersCount))
+    ),
     isOpen: typeof rawShop.isOpen === 'boolean' ? rawShop.isOpen : defaults.shop.isOpen,
-    accentColor: ACCENT_PALETTE[rawShop.accentColor] ? rawShop.accentColor : defaults.shop.accentColor,
-    avatarDataUrl:
-      typeof rawShop.avatarDataUrl === 'string' &&
-      (rawShop.avatarDataUrl.startsWith('data:image/') || /^https?:\/\//i.test(rawShop.avatarDataUrl))
-        ? rawShop.avatarDataUrl
-        : null,
-    showProducts: typeof rawShop.showProducts === 'boolean' ? rawShop.showProducts : defaults.shop.showProducts,
+    accentColor: ACCENT_PALETTE[rawShop.accentColor]
+      ? rawShop.accentColor
+      : defaults.shop.accentColor,
+    avatarDataUrl: isSafeLogoUrl(rawShop.avatarDataUrl, { allowDataUrl: true })
+      ? rawShop.avatarDataUrl
+      : null,
+    showProducts:
+      typeof rawShop.showProducts === 'boolean' ? rawShop.showProducts : defaults.shop.showProducts,
   };
 
   const services = Array.isArray(raw.services) ? raw.services : defaults.services;
@@ -550,8 +738,12 @@ function normalizeLegacyState(raw) {
   const queue = Array.isArray(raw.queue) ? raw.queue : defaults.queue;
   const rawStats = raw.stats && typeof raw.stats === 'object' ? raw.stats : {};
   const stats = {
-    completedToday: Math.max(0, Math.floor(Number(rawStats.completedToday) ?? defaults.stats.completedToday)),
+    completedToday: Math.max(
+      0,
+      Math.floor(Number(rawStats.completedToday) ?? defaults.stats.completedToday)
+    ),
     revenueToday: Math.max(0, Number(rawStats.revenueToday) ?? defaults.stats.revenueToday),
+    statsError: false,
   };
 
   return { shop, services, products, queue, stats };
@@ -589,11 +781,10 @@ export function loadState(backend, queryOptions = {}) {
 export function saveState(state, backend) {
   if (isSupabaseBackend(backend)) {
     if (!state?.shop?.id) {
-      return Promise.resolve(false);
+      return Promise.reject(new Error('Barbearia inválida para atualização.'));
     }
-    return updateBarbershopInDb(backend, state.shop.id, state.shop)
-      .then(() => true)
-      .catch(() => false);
+    // B-02: Propagate real DB/RLS errors instead of swallowing with .catch(() => false)
+    return updateBarbershopInDb(backend, state.shop.id, state.shop).then(() => true);
   }
 
   const normalized = normalizeLegacyState(state);
