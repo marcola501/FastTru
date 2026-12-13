@@ -1,12 +1,34 @@
 /**
- * Image crop & resize utility for the circular barbershop icon (RF07 / RF12 / RNF05).
- * Centers a 1:1 square crop and resizes to 256x256 JPEG before uploading to Supabase Storage.
+ * Image crop & resize utility for the circular barbershop icon (RF07 / RF12 / RNF05 / Pentest V-09).
+ * Enforces a 10 MB pre-read file size cap and strict raster MIME types before centered 1:1 256x256 JPEG export.
  */
+
+export const MAX_AVATAR_FILE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+export function validateAvatarInputFile(file) {
+  if (!file || typeof file !== 'object') {
+    throw new Error('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).');
+  }
+  const mime = String(file.type || '').toLowerCase();
+  if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+    throw new Error('Formato não suportado. Envie uma imagem JPG, PNG ou WebP.');
+  }
+  const size = Number(file.size ?? 0);
+  if (!Number.isFinite(size) || size <= 0) {
+    throw new Error('O arquivo de imagem selecionado está vazio.');
+  }
+  if (size > MAX_AVATAR_FILE_BYTES) {
+    throw new Error('A imagem excede o limite máximo de 10 MB. Escolha um arquivo menor.');
+  }
+}
 
 function renderCroppedCanvas(file, outputSize = 256) {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type || !file.type.startsWith('image/')) {
-      reject(new Error('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).'));
+    try {
+      validateAvatarInputFile(file);
+    } catch (err) {
+      reject(err);
       return;
     }
 
@@ -26,8 +48,8 @@ function renderCroppedCanvas(file, outputSize = 256) {
           const width = img.naturalWidth || img.width;
           const height = img.naturalHeight || img.height;
           const side = Math.min(width, height);
-          const sx = Math.max(0, Math.floor((width - side) / 2));
-          const sy = Math.max(0, Math.floor((height - side) / 2));
+          const sx = Math.max(0, Math.floor(width - side) / 2);
+          const sy = Math.max(0, Math.floor(height - side) / 2);
 
           const canvas = document.createElement('canvas');
           canvas.width = outputSize;

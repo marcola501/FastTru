@@ -6,6 +6,9 @@ supabase/.env
 supabase/.env.*
 supabase/.temp/
 
+# Build estático isolado para Firebase Hosting (V-08)
+dist/
+
 # Dependências e artefatos locais
 node_modules/
 .firebase/

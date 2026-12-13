@@ -32,7 +32,7 @@ Deno.serve(async (req: Request) => {
         status: 500,
         message: 'Variáveis obrigatórias do servidor ausentes nos Secrets.',
       });
-      return jsonResponse({ error: 'Variáveis de ambiente do servidor incompletas.' }, 500, req);
+      return jsonResponse({ error: 'Configuração interna do servidor indisponível.' }, 500, req);
     }
 
     const authHeader = req.headers.get('Authorization');
@@ -122,6 +122,10 @@ Deno.serve(async (req: Request) => {
       status: 500,
       message: safeMsg,
     });
-    return jsonResponse({ error: safeMsg }, 500, req);
+    return jsonResponse(
+      { error: 'Não foi possível abrir o portal de assinatura no momento. Tente novamente.' },
+      500,
+      req
+    );
   }
 });

@@ -295,7 +295,27 @@ test('CSS coverage: every utility class in index.html and js/ui.js exists in css
     definedClasses.add(raw);
   }
 
-  const customClasses = new Set(['shop-cover', 'animate-panel', 'animate-toast', 'no-scrollbar', 'dark']);
+  const stylesCss = fs.readFileSync(path.join(ROOT_DIR, 'css/styles.css'), 'utf8');
+  const swatchClasses = [
+    'swatch-amber',
+    'swatch-copper',
+    'swatch-emerald',
+    'swatch-crimson',
+    'swatch-steel',
+    'swatch-champagne',
+  ];
+  for (const sw of swatchClasses) {
+    assert.match(stylesCss, new RegExp(`\\.${sw}\\b`), `Missing .${sw} in css/styles.css`);
+  }
+
+  const customClasses = new Set([
+    'shop-cover',
+    'animate-panel',
+    'animate-toast',
+    'no-scrollbar',
+    'dark',
+    ...swatchClasses,
+  ]);
   const usedClasses = new Set();
 
   const collectTokensFromString = (str) => {

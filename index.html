@@ -22,17 +22,6 @@
       rel="stylesheet"
     />
 
-    <script>
-      (function () {
-        var m = window.location.pathname.match(/^(.*)\/b\/[a-z0-9-]+\/?$/i);
-        if (m) {
-          var baseEl = document.createElement('base');
-          baseEl.href = (m[1] || '') + '/';
-          document.head.appendChild(baseEl);
-        }
-      })();
-    </script>
-
     <!-- Local Tailwind-compatible CSS & Theme Styles -->
     <link rel="stylesheet" href="./css/tailwind.css" />
     <link rel="stylesheet" href="./css/styles.css" />
@@ -97,7 +86,7 @@
               <div class="relative inline-block">
                 <img
                   id="shop-avatar-img"
-                  src=""
+                  src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="
                   alt="Ícone da barbearia"
                   class="h-24 w-24 rounded-full bg-[#1c1f27] object-cover ring-4 ring-brand ring-offset-4 ring-offset-[#14161b] shadow-xl sm:h-28 sm:w-28"
                 />

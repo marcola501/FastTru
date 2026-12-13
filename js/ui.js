@@ -142,7 +142,12 @@ export function renderRealtimeStatus(status, { isOnline = true } = {}) {
     'hidden items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300';
 }
 
-export function renderAppStateScreen({ mode = null, slug = '', shopName = '' } = {}) {
+export function renderAppStateScreen({
+  mode = null,
+  slug = '',
+  shopName = '',
+  isSandbox = false,
+} = {}) {
   const screenEl = document.getElementById('app-state-screen');
   const shellEl = document.getElementById('app-main-shell');
   if (!screenEl || !shellEl) return;
@@ -163,6 +168,61 @@ export function renderAppStateScreen({ mode = null, slug = '', shopName = '' } =
         <p class="text-sm font-medium text-zinc-300">Carregando dados da barbearia...</p>
       </div>
     `;
+    return;
+  }
+
+  if (mode === 'landing') {
+    screenEl.innerHTML = `
+      <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-6 text-center sm:p-8">
+        <div class="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-brand/15 text-brand">
+          <i data-lucide="scissors" class="h-5 w-5"></i>
+        </div>
+        <h1 class="font-display text-xl font-bold text-white sm:text-2xl">
+          BarberQueue — Fila ao Vivo &amp; Vitrine Digital
+        </h1>
+        <p class="mx-auto max-w-xl text-xs leading-relaxed text-zinc-300">
+          Gerencie a fila da sua barbearia por ordem de chegada com previsão automática por cadeira em tempo real. Clientes acessam diretamente pelo link exclusivo da sua barbearia sem precisar criar conta.
+        </p>
+        <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+          <button
+            id="btn-landing-signup"
+            type="button"
+            class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+          >
+            <i data-lucide="user-plus" class="h-4 w-4"></i>
+            <span>Criar Minha Barbearia</span>
+          </button>
+          <button
+            id="btn-landing-login"
+            type="button"
+            class="inline-flex items-center gap-2 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/20"
+          >
+            <i data-lucide="log-in" class="h-4 w-4"></i>
+            <span>Entrar no Painel do Dono</span>
+          </button>
+          ${
+            isSandbox
+              ? `<button
+                   id="btn-landing-demo-shop"
+                   type="button"
+                   class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white"
+                 >
+                   <i data-lucide="eye" class="h-4 w-4 text-brand"></i>
+                   <span>Ver Barbearia Demo</span>
+                 </button>`
+              : `<button
+                   id="btn-activate-sandbox"
+                   type="button"
+                   class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white"
+                 >
+                   <i data-lucide="play" class="h-4 w-4 text-brand"></i>
+                   <span>Testar Sandbox Demo</span>
+                 </button>`
+          }
+        </div>
+      </div>
+    `;
+    refreshIcons();
     return;
   }
 
@@ -358,10 +418,14 @@ export function renderTopAuthControls({
 
   if (sessionUser) {
     container.innerHTML = `
-      <span class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300">
-        <i data-lucide="eye" class="h-3.5 w-3.5 text-brand"></i>
-        <span>Página do Cliente</span>
-      </span>
+      ${
+        hasShop
+          ? `<span class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300">
+               <i data-lucide="eye" class="h-3.5 w-3.5 text-brand"></i>
+               <span>Página do Cliente</span>
+             </span>`
+          : ''
+      }
 
       <button
         id="btn-go-my-shop"
@@ -388,10 +452,14 @@ export function renderTopAuthControls({
   }
 
   container.innerHTML = `
-    <span class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300">
-      <i data-lucide="eye" class="h-3.5 w-3.5 text-brand"></i>
-      <span>Página do Cliente</span>
-    </span>
+    ${
+      hasShop
+        ? `<span class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300">
+             <i data-lucide="eye" class="h-3.5 w-3.5 text-brand"></i>
+             <span>Página do Cliente</span>
+           </span>`
+        : ''
+    }
 
     ${shareBtnHtml}
 
@@ -705,6 +773,13 @@ export function renderOwnerQueueBar({ shop, stats, role }) {
     ? 'bg-rose-500/15 text-rose-200 border-rose-500/35 hover:bg-rose-500/25'
     : 'bg-emerald-500 text-zinc-950 border-emerald-400 hover:bg-emerald-400 font-semibold';
 
+  const completedLabel = stats?.statsError
+    ? 'Indisponível agora'
+    : `${stats.completedToday} atendimentos`;
+  const revenueLabel = stats?.statsError
+    ? 'Indisponível agora'
+    : formatCurrencyBRL(stats.revenueToday);
+
   bar.innerHTML = `
     <div class="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#14161b] p-4 sm:flex-row sm:items-center sm:justify-between">
       <div class="flex flex-wrap items-center gap-4">
@@ -714,7 +789,7 @@ export function renderOwnerQueueBar({ shop, stats, role }) {
           </div>
           <div>
             <p class="text-[11px] uppercase tracking-wider text-zinc-400">Concluídos hoje</p>
-            <p class="text-sm font-bold text-white">${stats.completedToday} atendimentos</p>
+            <p class="text-sm font-bold ${stats?.statsError ? 'text-amber-300' : 'text-white'}">${escapeHtml(completedLabel)}</p>
           </div>
         </div>
 
@@ -726,7 +801,7 @@ export function renderOwnerQueueBar({ shop, stats, role }) {
           </div>
           <div>
             <p class="text-[11px] uppercase tracking-wider text-zinc-400">Receita do dia</p>
-            <p class="text-sm font-bold text-white">${escapeHtml(formatCurrencyBRL(stats.revenueToday))}</p>
+            <p class="text-sm font-bold ${stats?.statsError ? 'text-amber-300' : 'text-white'}">${escapeHtml(revenueLabel)}</p>
           </div>
         </div>
       </div>
@@ -1252,7 +1327,12 @@ export function renderServicesTab({
   refreshIcons();
 }
 
-export function renderCustomizeTab({ shop, role, billingBusy = false }) {
+export function renderCustomizeTab({
+  shop,
+  role,
+  billingBusy = false,
+  preserveDirtyForm = false,
+}) {
   const panel = document.getElementById('tab-panel-customize');
   if (!panel) return;
 
@@ -1268,9 +1348,19 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
     rose: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
   };
 
+  const swatchClassMap = {
+    amber: 'swatch-amber',
+    copper: 'swatch-copper',
+    emerald: 'swatch-emerald',
+    crimson: 'swatch-crimson',
+    steel: 'swatch-steel',
+    champagne: 'swatch-champagne',
+  };
+
   const swatchesHtml = Object.values(ACCENT_PALETTE)
     .map((color) => {
       const active = shop.accentColor === color.id;
+      const swatchCls = swatchClassMap[color.id] || 'swatch-amber';
       return `
         <button
           type="button"
@@ -1282,82 +1372,121 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
               : 'border-white/10 bg-[#1c1f27] text-zinc-300 hover:border-white/30'
           }"
         >
-          <span class="h-4 w-4 rounded-full ring-2 ring-white/20" style="background-color: ${color.hex}"></span>
+          <span class="h-4 w-4 rounded-full ring-2 ring-white/20 ${swatchCls}"></span>
           <span>${escapeHtml(color.name)}</span>
         </button>
       `;
     })
     .join('');
 
+  // V-05: When subscription is already active, hide new Checkout buttons to prevent double billing
+  const billingActionsHtml = sub.active
+    ? `<button
+         type="button"
+         data-action="manage-billing"
+         ${billingBusy ? 'disabled' : ''}
+         class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+       >
+         <i data-lucide="external-link" class="h-3.5 w-3.5"></i>
+         <span>Gerenciar / Trocar Plano (Stripe Portal)</span>
+       </button>`
+    : `<button
+         type="button"
+         data-action="subscribe-monthly"
+         ${billingBusy ? 'disabled' : ''}
+         class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+       >
+         <i data-lucide="credit-card" class="h-3.5 w-3.5"></i>
+         <span>Assinar Plano Mensal</span>
+       </button>
+
+       <button
+         type="button"
+         data-action="subscribe-yearly"
+         ${billingBusy ? 'disabled' : ''}
+         class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-50"
+       >
+         <i data-lucide="sparkles" class="h-3.5 w-3.5"></i>
+         <span>Assinar Plano Anual</span>
+       </button>
+
+       ${
+         sub.hasStripeCustomer
+           ? `<button
+                type="button"
+                data-action="manage-billing"
+                ${billingBusy ? 'disabled' : ''}
+                class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <i data-lucide="external-link" class="h-3.5 w-3.5"></i>
+                <span>Regularizar no Stripe Portal</span>
+              </button>`
+           : ''
+       }`;
+
+  const billingCardInnerHtml = `
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="flex items-center gap-2 text-lg font-semibold text-white">
+          <i data-lucide="credit-card" class="h-5 w-5 text-brand"></i>
+          <span>Assinatura &amp; Plano</span>
+        </h2>
+        <p class="mt-0.5 text-xs text-zinc-400">
+          ${
+            sub.active
+              ? 'Assinatura ativa. Alterações entre plano Mensal/Anual, cartão e cancelamento são feitas com segurança no Stripe Portal.'
+              : 'Gerencie seu plano recorrente do BarberQueue com pagamento seguro via Stripe.'
+          }
+        </p>
+      </div>
+
+      <span class="rounded-full border px-3 py-1 text-xs font-semibold ${
+        subBadgeMap[sub.badgeTone] || subBadgeMap.rose
+      }">
+        ${escapeHtml(sub.statusLabel)}
+      </span>
+    </div>
+
+    <div class="grid grid-cols-1 gap-3 rounded-xl border border-white/10 bg-[#1c1f27]/75 p-4 sm:grid-cols-2">
+      <div>
+        <p class="text-[11px] uppercase tracking-wider text-zinc-400">Plano Atual</p>
+        <p class="mt-0.5 text-sm font-semibold text-white">${escapeHtml(sub.planLabel)}</p>
+      </div>
+      <div>
+        <p class="text-[11px] uppercase tracking-wider text-zinc-400">Próxima Renovação / Vigência</p>
+        <p class="mt-0.5 text-sm font-semibold text-white">
+          ${escapeHtml(sub.periodEndFormatted || 'Aguardando ativação')}
+        </p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2.5">
+      ${billingActionsHtml}
+    </div>
+  `;
+
+  // B-02: Preserve unsaved user edits in #customize-shop-form during background Realtime refreshes
+  if (preserveDirtyForm && panel.querySelector('#customize-shop-form')) {
+    const billingCardEl = panel.querySelector('#customize-billing-card');
+    if (billingCardEl) {
+      billingCardEl.innerHTML = billingCardInnerHtml;
+    }
+    const avatarPreviewEl = panel.querySelector('#customize-avatar-preview');
+    if (avatarPreviewEl) {
+      avatarPreviewEl.src = shop.avatarDataUrl || shop.logoUrl || DEFAULT_AVATAR_SVG_DATA_URL;
+    }
+    const swatchesListEl = panel.querySelector('#customize-swatches-list');
+    if (swatchesListEl) {
+      swatchesListEl.innerHTML = swatchesHtml;
+    }
+    refreshIcons();
+    return;
+  }
+
   panel.innerHTML = `
     <!-- RF13: Stripe Subscription & Plan Management Card -->
-    <div class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-5 sm:p-6">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 class="flex items-center gap-2 text-lg font-semibold text-white">
-            <i data-lucide="credit-card" class="h-5 w-5 text-brand"></i>
-            <span>Assinatura &amp; Plano</span>
-          </h2>
-          <p class="mt-0.5 text-xs text-zinc-400">
-            Gerencie seu plano recorrente do BarberQueue com pagamento seguro via Stripe.
-          </p>
-        </div>
-
-        <span class="rounded-full border px-3 py-1 text-xs font-semibold ${
-          subBadgeMap[sub.badgeTone] || subBadgeMap.rose
-        }">
-          ${escapeHtml(sub.statusLabel)}
-        </span>
-      </div>
-
-      <div class="grid grid-cols-1 gap-3 rounded-xl border border-white/10 bg-[#1c1f27]/75 p-4 sm:grid-cols-2">
-        <div>
-          <p class="text-[11px] uppercase tracking-wider text-zinc-400">Plano Atual</p>
-          <p class="mt-0.5 text-sm font-semibold text-white">${escapeHtml(sub.planLabel)}</p>
-        </div>
-        <div>
-          <p class="text-[11px] uppercase tracking-wider text-zinc-400">Próxima Renovação / Vigência</p>
-          <p class="mt-0.5 text-sm font-semibold text-white">
-            ${escapeHtml(sub.periodEndFormatted || 'Aguardando ativação')}
-          </p>
-        </div>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          data-action="subscribe-monthly"
-          ${billingBusy ? 'disabled' : ''}
-          class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <i data-lucide="credit-card" class="h-3.5 w-3.5"></i>
-          <span>${sub.active && sub.plan === 'monthly' ? 'Trocar / Renovar Mensal' : 'Assinar Plano Mensal'}</span>
-        </button>
-
-        <button
-          type="button"
-          data-action="subscribe-yearly"
-          ${billingBusy ? 'disabled' : ''}
-          class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <i data-lucide="sparkles" class="h-3.5 w-3.5"></i>
-          <span>${sub.active && sub.plan === 'yearly' ? 'Trocar / Renovar Anual' : 'Assinar Plano Anual'}</span>
-        </button>
-
-        ${
-          sub.hasStripeCustomer
-            ? `<button
-                 type="button"
-                 data-action="manage-billing"
-                 ${billingBusy ? 'disabled' : ''}
-                 class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
-               >
-                 <i data-lucide="external-link" class="h-3.5 w-3.5"></i>
-                 <span>Gerenciar Assinatura (Stripe Portal)</span>
-               </button>`
-            : ''
-        }
-      </div>
+    <div id="customize-billing-card" class="space-y-4 rounded-2xl border border-white/10 bg-[#14161b] p-5 sm:p-6">
+      ${billingCardInnerHtml}
     </div>
 
     <div class="space-y-6 rounded-2xl border border-white/10 bg-[#14161b] p-5 sm:p-6">
@@ -1407,7 +1536,7 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
       <!-- Accent Color Palette (RF07) -->
       <div>
         <label class="mb-2 block text-xs font-medium text-zinc-300">Cor de Destaque da Marca</label>
-        <div class="flex flex-wrap gap-2">${swatchesHtml}</div>
+        <div id="customize-swatches-list" class="flex flex-wrap gap-2">${swatchesHtml}</div>
       </div>
 
       <!-- Shop Info & Operational Settings Form -->
@@ -1422,7 +1551,7 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
               name="name"
               type="text"
               required
-              maxlength="70"
+              maxlength="80"
               ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.name)}"
               class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
@@ -1437,7 +1566,7 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
               id="shop-input-hours"
               name="hours"
               type="text"
-              maxlength="70"
+              maxlength="80"
               ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.hours)}"
               class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
@@ -1453,7 +1582,7 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
             id="shop-input-slogan"
             name="slogan"
             type="text"
-            maxlength="120"
+            maxlength="140"
             ${!sub.active ? 'disabled' : ''}
             value="${escapeHtml(shop.slogan)}"
             class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
@@ -1469,7 +1598,7 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
               id="shop-input-address"
               name="address"
               type="text"
-              maxlength="120"
+              maxlength="160"
               ${!sub.active ? 'disabled' : ''}
               value="${escapeHtml(shop.address)}"
               class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:opacity-50"
@@ -1542,6 +1671,7 @@ export function renderCustomizeTab({ shop, role, billingBusy = false }) {
 
         <div class="flex justify-end pt-2">
           <button
+            id="btn-save-customize"
             type="submit"
             ${!sub.active ? 'disabled' : ''}
             class="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-semibold text-zinc-950 shadow-lg shadow-brand/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
@@ -1722,11 +1852,18 @@ function showModalHtml(html) {
 
 export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
   const isSignup = mode === 'signup';
+  const isRecover = mode === 'recover';
+  const modalTitle = isRecover
+    ? 'Recuperar Senha'
+    : isSignup
+    ? 'Cadastrar Minha Barbearia'
+    : 'Acesso do Proprietário';
+
   showModalHtml(`
     <div class="flex items-center justify-between border-b border-white/10 px-5 py-4">
       <h3 id="modal-title" class="flex items-center gap-2 text-base font-semibold text-white">
         <i data-lucide="shield-check" class="h-4 w-4 text-brand"></i>
-        <span>${isSignup ? 'Cadastrar Minha Barbearia' : 'Acesso do Proprietário'}</span>
+        <span>${modalTitle}</span>
       </h3>
       <button type="button" data-modal-close class="rounded-lg p-1 text-zinc-400 hover:bg-white/5 hover:text-white">
         <i data-lucide="x" class="h-4 w-4"></i>
@@ -1756,15 +1893,23 @@ export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
       </div>
 
       ${
-        isSandbox && !isSignup
+        isSandbox && !isSignup && !isRecover
           ? `<div class="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
                Conta demo do Sandbox: <strong>dono@barberqueue.demo</strong> / senha: <strong>demo-password-123</strong> (ou crie uma nova conta ao lado).
              </div>`
           : ''
       }
 
+      ${
+        isRecover
+          ? `<p class="text-xs leading-relaxed text-zinc-300">
+               Informe o e-mail cadastrado da sua barbearia. Enviaremos um link seguro para você definir uma nova senha.
+             </p>`
+          : ''
+      }
+
       <form id="modal-auth-form" class="space-y-4">
-        <input type="hidden" name="authMode" value="${isSignup ? 'signup' : 'login'}" />
+        <input type="hidden" name="authMode" value="${isRecover ? 'recover' : isSignup ? 'signup' : 'login'}" />
 
         ${
           isSignup
@@ -1774,7 +1919,7 @@ export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
                    name="shopName"
                    type="text"
                    required
-                   maxlength="70"
+                   maxlength="80"
                    placeholder="Ex: Barbearia Império"
                    class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
                  />
@@ -1794,38 +1939,138 @@ export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
           />
         </div>
 
-        <div>
-          <label class="mb-1.5 block text-xs font-medium text-zinc-300">Senha *</label>
-          <input
-            name="password"
-            type="password"
-            required
-            minlength="6"
-            maxlength="100"
-            placeholder="Mínimo de 6 caracteres"
-            class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
-          />
-        </div>
+        ${
+          isRecover
+            ? ''
+            : `<div>
+                 <div class="mb-1.5 flex items-center justify-between">
+                   <label class="block text-xs font-medium text-zinc-300">Senha *</label>
+                   ${
+                     !isSignup
+                       ? `<button
+                            type="button"
+                            data-auth-switch="recover"
+                            class="text-xs font-medium text-brand transition hover:text-white"
+                          >
+                            Esqueci minha senha
+                          </button>`
+                       : ''
+                   }
+                 </div>
+                 <input
+                   name="password"
+                   type="password"
+                   required
+                   minlength="6"
+                   maxlength="100"
+                   placeholder="Mínimo de 6 caracteres"
+                   class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
+                 />
+               </div>`
+        }
 
-        <div class="flex justify-end gap-2 border-t border-white/10 pt-4">
-          <button
-            type="button"
-            data-modal-close
-            class="rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2 text-xs font-medium text-zinc-300 hover:text-white"
-          >
-            Cancelar
-          </button>
-          <button
-            id="btn-submit-auth"
-            type="submit"
-            class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
-          >
-            <i data-lucide="log-in" class="h-3.5 w-3.5"></i>
-            <span>${isSignup ? 'Cadastrar e Criar Página' : 'Entrar no Painel'}</span>
-          </button>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
+          ${
+            isRecover
+              ? `<button
+                   type="button"
+                   data-auth-switch="login"
+                   class="text-xs font-medium text-zinc-300 transition hover:text-white"
+                 >
+                   Voltar ao login
+                 </button>`
+              : '<span></span>'
+          }
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              data-modal-close
+              class="rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2 text-xs font-medium text-zinc-300 hover:text-white"
+            >
+              Cancelar
+            </button>
+            <button
+              id="btn-submit-auth"
+              type="submit"
+              class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <i data-lucide="${isRecover ? 'mail' : 'log-in'}" class="h-3.5 w-3.5"></i>
+              <span>${
+                isRecover
+                  ? 'Enviar Link de Recuperação'
+                  : isSignup
+                  ? 'Cadastrar e Criar Página'
+                  : 'Entrar no Painel'
+              }</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>
+  `);
+}
+
+export function openPasswordUpdateModal() {
+  showModalHtml(`
+    <div class="flex items-center justify-between border-b border-white/10 px-5 py-4">
+      <h3 id="modal-title" class="flex items-center gap-2 text-base font-semibold text-white">
+        <i data-lucide="lock" class="h-4 w-4 text-brand"></i>
+        <span>Definir Nova Senha</span>
+      </h3>
+      <button type="button" data-modal-close class="rounded-lg p-1 text-zinc-400 hover:bg-white/5 hover:text-white">
+        <i data-lucide="x" class="h-4 w-4"></i>
+      </button>
+    </div>
+
+    <form id="modal-password-update-form" class="space-y-4 p-5">
+      <p class="text-xs leading-relaxed text-zinc-300">
+        Digite e confirme sua nova senha de acesso ao Painel do Dono.
+      </p>
+
+      <div>
+        <label class="mb-1.5 block text-xs font-medium text-zinc-300">Nova senha *</label>
+        <input
+          name="newPassword"
+          type="password"
+          required
+          minlength="6"
+          maxlength="100"
+          placeholder="Mínimo de 6 caracteres"
+          class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
+        />
+      </div>
+
+      <div>
+        <label class="mb-1.5 block text-xs font-medium text-zinc-300">Confirmar nova senha *</label>
+        <input
+          name="confirmPassword"
+          type="password"
+          required
+          minlength="6"
+          maxlength="100"
+          placeholder="Repita a nova senha"
+          class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
+        />
+      </div>
+
+      <div class="flex justify-end gap-2 border-t border-white/10 pt-4">
+        <button
+          type="button"
+          data-modal-close
+          class="rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2 text-xs font-medium text-zinc-300 hover:text-white"
+        >
+          Cancelar
+        </button>
+        <button
+          id="btn-submit-new-password"
+          type="submit"
+          class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <i data-lucide="save" class="h-3.5 w-3.5"></i>
+          <span>Salvar Nova Senha</span>
+        </button>
+      </div>
+    </form>
   `);
 }
 
