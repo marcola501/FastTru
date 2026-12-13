@@ -35,6 +35,7 @@ import {
   closeModal,
   openAuthModal,
   openConfirmModal,
+  openLegalModal,
   openPasswordUpdateModal,
   openProductModal,
   openServiceModal,
@@ -1415,12 +1416,30 @@ function bindEvents() {
     }
   });
 
+  // Legal footer links (Termos de Uso & Política de Privacidade LGPD)
+  document.getElementById('site-legal-footer')?.addEventListener('click', (e) => {
+    const legalBtn = e.target.closest('button[data-open-legal]');
+    if (!legalBtn) return;
+    openLegalModal({
+      doc: legalBtn.dataset.openLegal || 'terms',
+    });
+  });
+
   // Modal interactions
   const modalBackdrop = document.getElementById('modal-backdrop');
   modalBackdrop?.addEventListener('click', async (e) => {
     if (e.target === modalBackdrop || e.target.closest('[data-modal-close]')) {
       pendingConfirmHandler = null;
       closeModal();
+      return;
+    }
+
+    const legalBtn = e.target.closest('button[data-open-legal]');
+    if (legalBtn) {
+      openLegalModal({
+        doc: legalBtn.dataset.openLegal || 'terms',
+        returnToAuthMode: legalBtn.dataset.legalReturn || null,
+      });
       return;
     }
 

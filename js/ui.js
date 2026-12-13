@@ -183,6 +183,9 @@ export function renderAppStateScreen({
         <p class="mx-auto max-w-xl text-xs leading-relaxed text-zinc-300">
           Gerencie a fila da sua barbearia por ordem de chegada com previsão automática por cadeira em tempo real. Clientes acessam diretamente pelo link exclusivo da sua barbearia sem precisar criar conta.
         </p>
+        <p class="text-xs text-zinc-400">
+          Planos transparentes: <strong class="font-semibold text-white">R$ 25,00/mês</strong> ou <strong class="font-semibold text-brand">R$ 200,00/ano</strong>.
+        </p>
         <div class="flex flex-wrap items-center justify-center gap-2.5 pt-2">
           <button
             id="btn-landing-signup"
@@ -512,7 +515,7 @@ export function renderSubscriptionGateBanner({ shop, role, billingBusy = false }
           class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <i data-lucide="credit-card" class="h-3.5 w-3.5"></i>
-          <span>Assinar Mensal</span>
+          <span>Assinar Mensal (R$ 25/mês)</span>
         </button>
         <button
           type="button"
@@ -521,7 +524,7 @@ export function renderSubscriptionGateBanner({ shop, role, billingBusy = false }
           class="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#14161b] px-3.5 py-2 text-xs font-semibold text-white transition hover:border-brand/50 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <i data-lucide="sparkles" class="h-3.5 w-3.5 text-brand"></i>
-          <span>Assinar Anual</span>
+          <span>Assinar Anual (R$ 200/ano)</span>
         </button>
         ${
           sub.hasStripeCustomer
@@ -1397,7 +1400,7 @@ export function renderCustomizeTab({
          class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
        >
          <i data-lucide="credit-card" class="h-3.5 w-3.5"></i>
-         <span>Assinar Plano Mensal</span>
+         <span>Assinar Mensal — R$ 25,00/mês</span>
        </button>
 
        <button
@@ -1407,7 +1410,7 @@ export function renderCustomizeTab({
          class="inline-flex items-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-4 py-2.5 text-xs font-semibold text-brand transition hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-50"
        >
          <i data-lucide="sparkles" class="h-3.5 w-3.5"></i>
-         <span>Assinar Plano Anual</span>
+         <span>Assinar Anual — R$ 200,00/ano</span>
        </button>
 
        ${
@@ -1435,7 +1438,7 @@ export function renderCustomizeTab({
           ${
             sub.active
               ? 'Assinatura ativa. Alterações entre plano Mensal/Anual, cartão e cancelamento são feitas com segurança no Stripe Portal.'
-              : 'Gerencie seu plano recorrente do BarberQueue com pagamento seguro via Stripe.'
+              : 'Ative seu plano recorrente via Stripe: Mensal por R$ 25,00/mês ou Anual por R$ 200,00/ano (economia de R$ 100/ano).'
           }
         </p>
       </div>
@@ -1969,6 +1972,27 @@ export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
                </div>`
         }
 
+        ${
+          isSignup
+            ? `<p class="text-[11px] leading-relaxed text-zinc-400">
+                 Ao cadastrar sua barbearia, você declara ciência e concordância com os
+                 <button
+                   type="button"
+                   data-open-legal="terms"
+                   data-legal-return="signup"
+                   class="font-medium text-brand underline transition hover:text-white"
+                 >Termos de Uso</button>
+                 e a
+                 <button
+                   type="button"
+                   data-open-legal="privacy"
+                   data-legal-return="signup"
+                   class="font-medium text-brand underline transition hover:text-white"
+                 >Política de Privacidade (LGPD)</button>.
+               </p>`
+            : ''
+        }
+
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
           ${
             isRecover
@@ -2373,3 +2397,114 @@ export function openShareModal({ shopName, shareUrl, isAuthenticatedOwner = fals
     </div>
   `);
 }
+
+export function openLegalModal({ doc = 'terms', returnToAuthMode = null } = {}) {
+  const isPrivacy = doc === 'privacy';
+  const returnAttr = returnToAuthMode
+    ? ` data-legal-return="${escapeHtml(returnToAuthMode)}"`
+    : '';
+  const modalTitle = isPrivacy ? 'Política de Privacidade (LGPD)' : 'Termos de Uso';
+
+  const legalBodyHtml = isPrivacy
+    ? `
+      <p>
+        <strong>1. Controladoria e Dados Tratados (Lei nº 13.709/2018):</strong>
+        Tratamos apenas os dados estritamente necessários à operação do serviço (princípio da minimização):
+        (a) <em>Proprietários:</em> e-mail, senha criptografada e dados comerciais da barbearia;
+        (b) <em>Clientes finais na fila:</em> primeiro nome ou apelido, serviço selecionado e observação opcional informados voluntariamente, sem exigir criação de conta, CPF ou telefone do cliente final.
+      </p>
+      <p>
+        <strong>2. Processamento de Pagamentos:</strong>
+        Dados de cartão e faturamento são coletados e processados diretamente pelo <strong>Stripe</strong> em ambiente certificado PCI-DSS. O BarberQueue não armazena números completos de cartão nem códigos de segurança.
+      </p>
+      <p>
+        <strong>3. Segurança e Isolamento Multi-Tenant:</strong>
+        Os dados são protegidos por criptografia em trânsito (HTTPS/TLS) e controle de acesso por linha (Row Level Security — RLS). Observações de atendimento ficam restritas ao proprietário da barbearia e nunca são vendidas ou compartilhadas para fins publicitários.
+      </p>
+      <p>
+        <strong>4. Direitos do Titular (Art. 18 da LGPD):</strong>
+        Proprietários e clientes podem solicitar confirmação de tratamento, acesso, retificação, remoção da fila ou exclusão de seus dados pessoais diretamente pelo painel da barbearia ou junto ao responsável pelo estabelecimento.
+      </p>
+    `
+    : `
+      <p>
+        <strong>1. Objeto:</strong>
+        O BarberQueue é uma plataforma SaaS de gestão de fila digital por ordem de chegada (FIFO) com previsão automática de espera e vitrine online para barbearias.
+      </p>
+      <p>
+        <strong>2. Conta do Proprietário:</strong>
+        O titular da barbearia é responsável pela veracidade das informações cadastradas, confidencialidade de sua senha e uso adequado da página pública compartilhada com seus clientes.
+      </p>
+      <p>
+        <strong>3. Planos, Assinatura e Cancelamento:</strong>
+        O acesso operacional ao painel e à fila pública requer assinatura ativa nos planos
+        <strong>Mensal (R$ 25,00/mês)</strong> ou <strong>Anual (R$ 200,00/ano)</strong>, processada pelo <strong>Stripe</strong>.
+        A troca de plano e o cancelamento podem ser feitos a qualquer momento no Stripe Customer Portal, permanecendo o acesso liberado até o término do ciclo já pago, assegurado o direito de arrependimento em até 7 dias na primeira contratação (art. 49 do CDC).
+      </p>
+      <p>
+        <strong>4. Uso Aceitável e Disponibilidade:</strong>
+        O sistema conta com proteções automáticas anti-spam e limites operacionais para preservar a estabilidade. É vedado o uso da plataforma para conteúdos ilícitos ou abusivos.
+      </p>
+    `;
+
+  showModalHtml(`
+    <div class="flex items-center justify-between border-b border-white/10 px-5 py-4">
+      <h3 id="modal-title" class="flex items-center gap-2 text-base font-semibold text-white">
+        <i data-lucide="shield-check" class="h-4 w-4 text-brand"></i>
+        <span>${escapeHtml(modalTitle)}</span>
+      </h3>
+      <button type="button" data-modal-close class="rounded-lg p-1 text-zinc-400 hover:bg-white/5 hover:text-white">
+        <i data-lucide="x" class="h-4 w-4"></i>
+      </button>
+    </div>
+
+    <div class="p-5 space-y-4">
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 rounded-xl border border-white/10 bg-[#1c1f27] p-1">
+        <button
+          type="button"
+          data-open-legal="terms"${returnAttr}
+          class="rounded-lg py-2 text-xs font-semibold transition ${
+            !isPrivacy ? 'bg-brand text-zinc-950' : 'text-zinc-300 hover:text-white'
+          }"
+        >
+          Termos de Uso
+        </button>
+        <button
+          type="button"
+          data-open-legal="privacy"${returnAttr}
+          class="rounded-lg py-2 text-xs font-semibold transition ${
+            isPrivacy ? 'bg-brand text-zinc-950' : 'text-zinc-300 hover:text-white'
+          }"
+        >
+          Política de Privacidade (LGPD)
+        </button>
+      </div>
+
+      <div class="max-h-96 space-y-3 overflow-y-auto rounded-xl border border-white/10 bg-[#1c1f27] p-4 text-xs leading-relaxed text-zinc-300">
+        ${legalBodyHtml}
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
+        ${
+          returnToAuthMode
+            ? `<button
+                 type="button"
+                 data-auth-switch="${escapeHtml(returnToAuthMode)}"
+                 class="text-xs font-medium text-brand transition hover:text-white"
+               >
+                 Voltar ao cadastro
+               </button>`
+            : '<span></span>'
+        }
+        <button
+          type="button"
+          data-modal-close
+          class="rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+        >
+          Entendi e Fechar
+        </button>
+      </div>
+    </div>
+  `);
+}
+
