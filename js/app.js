@@ -457,7 +457,13 @@ async function reloadCurrentShop({
       sessionUser,
       hasShop: false,
     });
-    renderAppStateScreen({ mode: 'landing', isSandbox: Boolean(supabase?.isSandbox) });
+    const host = String(window.location?.hostname || '').toLowerCase();
+    const isLocalDevHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+    renderAppStateScreen({
+      mode: 'landing',
+      isSandbox: Boolean(supabase?.isSandbox),
+      showSandboxButton: isLocalDevHost,
+    });
     syncDocumentMetadata();
     return;
   }
@@ -569,6 +575,10 @@ async function handleAuthFormSubmit(form) {
           showToast('Informe o nome da sua barbearia.', 'warning');
           return;
         }
+        if (password.length < 8) {
+          showToast('A senha deve ter no mínimo 8 caracteres.', 'warning');
+          return;
+        }
 
         const { data: signUpData, error } = await supabase.auth.signUp({
           email,
@@ -650,8 +660,8 @@ async function handlePasswordUpdateSubmit(form) {
   const newPassword = String(data.get('newPassword') || '');
   const confirmPassword = String(data.get('confirmPassword') || '');
 
-  if (newPassword.length < 6) {
-    showToast('A nova senha deve ter no mínimo 6 caracteres.', 'warning');
+  if (newPassword.length < 8) {
+    showToast('A nova senha deve ter no mínimo 8 caracteres.', 'warning');
     return;
   }
   if (newPassword !== confirmPassword) {

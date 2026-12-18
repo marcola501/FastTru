@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://marcola501.github.io/FastTru/sitemap.xml

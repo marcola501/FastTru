@@ -1,6 +1,6 @@
 # DEPLOY_CHECKLIST.md — Guia de Go-Live & Hardening (BarberQueue)
 
-Passo a passo auditado pós-pentest para publicar o **BarberQueue** em produção (**Supabase** + **Firebase Hosting / Google Cloud** + **Stripe Live Mode**).
+Passo a passo auditado pós-pentest para publicar o **BarberQueue** em produção (**Supabase** + **GitHub Pages** ou **Firebase Hosting / Google Cloud** + **Stripe Live Mode**).
 
 ---
 
@@ -12,7 +12,7 @@ Passo a passo auditado pós-pentest para publicar o **BarberQueue** em produçã
    supabase link --project-ref <SEU_PROJECT_REF>
    ```
 
-2. Aplique todas as migrações SQL (`0001`, `0002`, `0003`, `0004` e `0005_security_hardening.sql`) no banco remoto:
+2. Aplique todas as migrações SQL (`0001`, `0002`, `0003`, `0004` e `0005_security_hardening.sql`) no banco remoto (via CLI ou Supabase MCP):
    ```bash
    supabase db push
    ```
@@ -24,18 +24,19 @@ Passo a passo auditado pós-pentest para publicar o **BarberQueue** em produçã
 3. Configure os Secrets de produção das Edge Functions (política CORS **fail-closed**: `localhost` permanece bloqueado a menos que `ALLOW_LOCALHOST_CORS=true`):
    ```bash
    supabase secrets set \
-     SITE_URL=https://<SEU_PROJETO>.web.app \
+     SITE_URL=https://marcola501.github.io/FastTru \
      ALLOW_LOCALHOST_CORS=false \
      STRIPE_SECRET_KEY=<STRIPE_LIVE_SECRET_KEY> \
      STRIPE_WEBHOOK_SECRET=<STRIPE_LIVE_WEBHOOK_SECRET> \
      STRIPE_PRICE_ID_MONTHLY=price_xxxxxxxxxxxxxxxxxxxxxxxx \
      STRIPE_PRICE_ID_YEARLY=price_yyyyyyyyyyyyyyyyyyyyyyyy
    ```
-   *(O Supabase injeta `SUPABASE_URL`, `SUPABASE_ANON_KEY` e `SUPABASE_SERVICE_ROLE_KEY` automaticamente no runtime das Edge Functions.)*
+   *(Ao migrar para Firebase Hosting ou domínio próprio, atualize `SITE_URL` para `https://<SEU_PROJETO>.web.app` ou seu domínio final. O Supabase injeta `SUPABASE_URL`, `SUPABASE_ANON_KEY` e `SUPABASE_SERVICE_ROLE_KEY` automaticamente no runtime das Edge Functions.)*
 
 4. No painel **Supabase Dashboard → Authentication**:
-   - **URL Configuration → Site URL:** `https://<SEU_PROJETO>.web.app`
-   - **URL Configuration → Redirect URLs:** `https://<SEU_PROJETO>.web.app/**` (necessário para confirmação de e-mail e recuperação de senha `#type=recovery`)
+   - **URL Configuration → Site URL:** `https://marcola501.github.io/FastTru` (ou `https://<SEU_PROJETO>.web.app` no Firebase)
+   - **URL Configuration → Redirect URLs:** `https://marcola501.github.io/FastTru/**` (necessário para confirmação de e-mail e recuperação de senha `#type=recovery`)
+   - **SMTP Customizado (Resend/Brevo):** configurar provedor próprio para evitar o limite padrão do Supabase (HTTP 429).
    - **Attack Protection / Password Security:** ativar **Leaked Password Protection (HaveIBeenPwned)** e exigir confirmação de e-mail (**Confirm email = ON**).
    - **Rate Limits:** revisar limites de envio de e-mail/Auth e considerar habilitar **Cloudflare Turnstile (CAPTCHA)** tanto em **Authentication → Bot and Abuse Protection** quanto como camada adicional anti-bot para tráfego público intenso.
 
@@ -54,14 +55,24 @@ Passo a passo auditado pós-pentest para publicar o **BarberQueue** em produçã
 
 ---
 
-## 2. Google Cloud / Firebase Hosting (`build-public` + `firebase deploy`)
+## 2A. Hospedagem Atual — GitHub Pages (`?slug=<slug>`)
 
-1. Verifique em `js/config.js` que apenas valores públicos estão preenchidos:
-   - `supabaseUrl`: `https://<SEU_PROJECT_REF>.supabase.co`
-   - `supabaseAnonKey`: chave `anon` pública do projeto
-   - `siteUrl`: `https://<SEU_PROJETO>.web.app` (ou domínio customizado)
+1. Verifique em `js/config.js` que apenas valores públicos estão preenchidos (`supabaseUrl`, `supabaseAnonKey`) e deixe `siteUrl` vazio (`''`) para resolução automática de subpath no GitHub Pages.
+2. Valide o build e os testes antes de publicar na branch `main`:
+   ```bash
+   node scripts/build-public.mjs && node --test tests/*.test.mjs
+   ```
+3. Valide no navegador:
+   - Landing page SaaS limpa (sem expor tenants nem botão Sandbox): `https://marcola501.github.io/FastTru/`
+   - Rota pública de cliente: `https://marcola501.github.io/FastTru/?slug=<slug-da-barbearia>`
+   - Rota 404 amigável: `https://marcola501.github.io/FastTru/?slug=slug-inexistente`
 
-2. Gere o bundle estático limpo `dist/` (contendo exclusivamente `index.html`, `css/` e `js/` sem scripts inline, compatível com a política `Content-Security-Policy: script-src 'self'`):
+---
+
+## 2B. Google Cloud / Firebase Hosting (Opcional / Futuro — `build-public` + `firebase deploy`)
+
+1. Em `js/config.js`, defina `siteUrl` para `https://<SEU_PROJETO>.web.app` (ou domínio customizado) se desejar forçar o host canônico.
+2. Gere o bundle estático limpo `dist/` (contendo exclusivamente `index.html`, `css/`, `js/`, `robots.txt` e `sitemap.xml` sem scripts inline, compatível com a política `Content-Security-Policy: script-src 'self'`):
    ```bash
    node scripts/build-public.mjs
    node --test tests/*.test.mjs

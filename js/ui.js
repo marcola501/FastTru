@@ -147,6 +147,7 @@ export function renderAppStateScreen({
   slug = '',
   shopName = '',
   isSandbox = false,
+  showSandboxButton = false,
 } = {}) {
   const screenEl = document.getElementById('app-state-screen');
   const shellEl = document.getElementById('app-main-shell');
@@ -213,14 +214,16 @@ export function renderAppStateScreen({
                    <i data-lucide="eye" class="h-4 w-4 text-brand"></i>
                    <span>Ver Barbearia Demo</span>
                  </button>`
-              : `<button
-                   id="btn-activate-sandbox"
-                   type="button"
-                   class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white"
-                 >
-                   <i data-lucide="play" class="h-4 w-4 text-brand"></i>
-                   <span>Testar Sandbox Demo</span>
-                 </button>`
+              : showSandboxButton
+                ? `<button
+                     id="btn-activate-sandbox"
+                     type="button"
+                     class="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-[#1c1f27] px-4 py-2.5 text-xs font-medium text-zinc-200 transition hover:border-white/25 hover:text-white"
+                   >
+                     <i data-lucide="play" class="h-4 w-4 text-brand"></i>
+                     <span>Testar Sandbox Demo</span>
+                   </button>`
+                : ''
           }
         </div>
       </div>
@@ -1964,9 +1967,9 @@ export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
                    name="password"
                    type="password"
                    required
-                   minlength="6"
+                   minlength="${isSignup ? '8' : '6'}"
                    maxlength="100"
-                   placeholder="Mínimo de 6 caracteres"
+                   placeholder="${isSignup ? 'Mínimo de 8 caracteres' : 'Sua senha de acesso'}"
                    class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
                  />
                </div>`
@@ -2057,9 +2060,9 @@ export function openPasswordUpdateModal() {
           name="newPassword"
           type="password"
           required
-          minlength="6"
+          minlength="8"
           maxlength="100"
-          placeholder="Mínimo de 6 caracteres"
+          placeholder="Mínimo de 8 caracteres"
           class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
         />
       </div>
@@ -2070,7 +2073,7 @@ export function openPasswordUpdateModal() {
           name="confirmPassword"
           type="password"
           required
-          minlength="6"
+          minlength="8"
           maxlength="100"
           placeholder="Repita a nova senha"
           class="w-full rounded-xl border border-white/10 bg-[#1c1f27] px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-brand focus:outline-none"
@@ -2424,6 +2427,10 @@ export function openLegalModal({ doc = 'terms', returnToAuthMode = null } = {}) 
       <p>
         <strong>4. Direitos do Titular (Art. 18 da LGPD):</strong>
         Proprietários e clientes podem solicitar confirmação de tratamento, acesso, retificação, remoção da fila ou exclusão de seus dados pessoais diretamente pelo painel da barbearia ou junto ao responsável pelo estabelecimento.
+      </p>
+      <p>
+        <strong>5. Armazenamento Local (<code>localStorage</code>) e Cookies:</strong>
+        O BarberQueue não utiliza cookies de rastreamento, perfilamento ou publicidade. O armazenamento local do navegador (<code>localStorage</code>) é utilizado exclusivamente para manter a sessão autenticada do proprietário e preferências operacionais essenciais.
       </p>
     `
     : `

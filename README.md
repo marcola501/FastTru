@@ -17,12 +17,12 @@ Micro SaaS para gestão de fila de atendimento por ordem de chegada (**FIFO**) c
 - `js/queueAlgorithm.js` — Algoritmo determinístico **$M/D/k$** (`computeQueueSchedule`, `previewNewEntry`).
 - `js/imageUtils.js` — Recorte centralizado 1:1 e redimensionamento `256x256` JPEG (`Blob`) antes do upload ao bucket `shop-logos`.
 - `js/ui.js` / `js/app.js` — Renderização com escape contra XSS (`escapeHtml`), login/cadastro do dono, seção **Assinatura & Plano**, Página Pública (`?slug=<slug>` ou `/b/:slug`) e atualização automática.
-- `supabase/migrations/` — Schema Postgres (`0001`), hardening de funções `SECURITY DEFINER` (`0002`), proteção anti-spam/rate-limit na fila pública (`0003`) e consolidação de índices/RLS (`0004`).
+- `supabase/migrations/` — Schema Postgres (`0001`), hardening de funções `SECURITY DEFINER` (`0002`), proteção anti-spam/rate-limit na fila pública (`0003`), consolidação de índices/RLS (`0004`) e hardening pós-pentest (`0005`).
 - `supabase/functions/create-checkout-session/index.ts` — Edge Function autenticada para criar sessão de assinatura no Stripe Checkout (`monthly` / `yearly`).
 - `supabase/functions/create-portal-session/index.ts` — Edge Function autenticada para abrir o Stripe Customer Portal.
 - `supabase/functions/stripe-webhook/index.ts` — Edge Function de Webhook do Stripe com validação criptográfica obrigatória de `stripe-signature` (`constructEventAsync`), logs estruturados seguros e atualização via `SUPABASE_SERVICE_ROLE_KEY`.
-- `firebase.json` & `DEPLOY_CHECKLIST.md` — Configuração de deploy no **Firebase Hosting (Google Cloud)** com rewrite `/b/:slug`, cabeçalhos HTTP de segurança e checklist de Go-Live.
-- `tests/core.test.mjs`, `tests/etapa2.test.mjs` & `tests/e2e.etapa3.test.mjs` — Suíte de 22 testes automatizados e E2E (M/D/k, RBAC, Billing, RLS, Anti-Spam, Fallbacks, CORS, Logs Seguros e varredura de segredos).
+- `firebase.json`, `scripts/build-public.mjs` & `DEPLOY_CHECKLIST.md` — Build estático limpo (`dist/`), suporte a **GitHub Pages** (`?slug=<slug>`) e **Firebase Hosting** (`/b/:slug`, opcional) com cabeçalhos HTTP de segurança e checklist de Go-Live.
+- `tests/*.test.mjs` — Suíte automatizada de testes unitários, integração, E2E e segurança pós-pentest (M/D/k, RBAC, Billing, RLS, Anti-Spam, Fallbacks, CORS, CSP, Logs Seguros e varredura de segredos).
 
 ---
 
@@ -34,12 +34,12 @@ Micro SaaS para gestão de fila de atendimento por ordem de chegada (**FIFO**) c
    ```
 2. Para conectar ao seu projeto Supabase real, preencha `supabaseUrl`, `supabaseAnonKey` e opcionalmente `siteUrl` em [`js/config.js`](js/config.js) (ou injete `window.__BARBERQUEUE_CONFIG__`).
 3. Para testar localmente sem credenciais remotas (emulando Auth, RLS, Anti-Spam, Realtime e Stripe Test Mode), acesse `http://127.0.0.1:8765/?sandbox=1`.
-4. Para acessar a **Página Pública do Cliente (Somente Leitura)** sem login, use `?slug=<slug-da-barbearia>` (ou `/b/<slug>` no Firebase Hosting).
+4. Para acessar a **Página Pública do Cliente (Somente Leitura)** sem login, use `?slug=<slug-da-barbearia>` (no **GitHub Pages**) ou `/b/<slug>` (no **Firebase Hosting**).
 
-### Rodar Testes Automatizados e E2E
+### Rodar Build Público e Testes Automatizados
 
 ```bash
-node --test tests/core.test.mjs tests/etapa2.test.mjs tests/e2e.etapa3.test.mjs
+node scripts/build-public.mjs && node --test tests/*.test.mjs
 ```
 
 ---
@@ -54,13 +54,13 @@ supabase db push
 ### 2. Variáveis Públicas (Front-end — `js/config.js`)
 - `supabaseUrl`: `https://<PROJECT_REF>.supabase.co`
 - `supabaseAnonKey`: `<SUPABASE_PUBLIC_ANON_KEY>`
-- `siteUrl`: `https://<SEU_PROJETO>.web.app` (vazio em dev usa `window.location.origin`)
+- `siteUrl`: vazio para resolução automática via `window.location` (suporta **GitHub Pages** `https://marcola501.github.io/FastTru` com subpath) ou `https://<SEU_PROJETO>.web.app` / domínio próprio.
 
 ### 3. Secrets das Supabase Edge Functions (Backend)
 Configure os secrets no Supabase (nunca no front-end):
 ```bash
 supabase secrets set \
-  SITE_URL=https://<SEU_PROJETO>.web.app \
+  SITE_URL=https://marcola501.github.io/FastTru \
   ALLOW_LOCALHOST_CORS=false \
   STRIPE_SECRET_KEY=<SUA_CHAVE_SECRETA_STRIPE> \
   STRIPE_WEBHOOK_SECRET=<SEU_SIGNING_SECRET_WEBHOOK_STRIPE> \

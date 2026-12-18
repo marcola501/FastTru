@@ -34,6 +34,13 @@ export function buildPublicDist() {
   copyDirRecursive(path.join(ROOT_DIR, 'css'), path.join(DIST_DIR, 'css'));
   copyDirRecursive(path.join(ROOT_DIR, 'js'), path.join(DIST_DIR, 'js'));
 
+  for (const staticFile of ['robots.txt', 'sitemap.xml']) {
+    const srcFile = path.join(ROOT_DIR, staticFile);
+    if (fs.existsSync(srcFile)) {
+      fs.copyFileSync(srcFile, path.join(DIST_DIR, staticFile));
+    }
+  }
+
   const rawHtml = fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8');
   const distHtml = rawHtml
     .replace(/href="\.\/css\//g, 'href="/css/')
