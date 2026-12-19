@@ -49,14 +49,21 @@
       <div class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <!-- Brand Mark & Realtime Status -->
         <div class="flex items-center gap-2.5">
-          <div
-            class="flex h-8 w-8 items-center justify-center rounded-lg bg-brand/15 text-brand ring-1 ring-brand/30"
+          <a
+            id="brand-home-link"
+            href="./"
+            aria-label="Voltar para a página inicial do BarberQueue"
+            class="flex items-center gap-2.5 transition hover:brightness-110"
           >
-            <i data-lucide="scissors" class="h-4 w-4"></i>
-          </div>
-          <span class="text-sm font-semibold tracking-tight text-white sm:text-base">
-            Barber<span class="text-brand">Queue</span>
-          </span>
+            <div
+              class="flex h-8 w-8 items-center justify-center rounded-lg bg-brand/15 text-brand ring-1 ring-brand/30"
+            >
+              <i data-lucide="scissors" class="h-4 w-4"></i>
+            </div>
+            <span class="text-sm font-semibold tracking-tight text-white sm:text-base">
+              Barber<span class="text-brand">Queue</span>
+            </span>
+          </a>
           <span
             id="realtime-status-pill"
             class="hidden items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300"
@@ -140,7 +147,7 @@
         <!-- Tab Navigation (Produtos ALWAYS last per RF06) -->
         <nav
           id="main-tabs"
-          class="no-scrollbar flex items-center gap-2 overflow-x-auto rounded-2xl border border-white/10 bg-[#14161b] p-1.5"
+          class="flex flex-wrap items-center gap-1.5 rounded-2xl border border-white/10 bg-[#14161b] p-1.5 sm:flex-nowrap sm:gap-2"
           aria-label="Navegação principal"
         ></nav>
 
@@ -330,7 +337,7 @@
     <!-- Toast Container (RNF05) -->
     <div
       id="toast-container"
-      class="pointer-events-none fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2"
+      class="pointer-events-none fixed top-16 left-4 right-4 z-50 flex flex-col gap-2 sm:top-auto sm:left-auto sm:bottom-4 sm:right-4 sm:max-w-sm"
       aria-live="polite"
     ></div>
 

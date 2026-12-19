@@ -99,6 +99,14 @@ export function renderEnvBanner({ isSandbox = false }) {
           <strong>Modo Sandbox Local:</strong> emulando Supabase Auth, Postgres (RLS), Storage, Realtime e Stripe Test Mode. Configure <code>js/config.js</code> para conectar ao Supabase em nuvem.
         </span>
       </div>
+      <button
+        id="btn-exit-sandbox"
+        type="button"
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/25"
+      >
+        <i data-lucide="log-out" class="h-3.5 w-3.5"></i>
+        <span>Sair do Sandbox</span>
+      </button>
     </div>
   `;
   refreshIcons();
@@ -169,6 +177,7 @@ export function renderAppStateScreen({
         <p class="text-sm font-medium text-zinc-300">Carregando dados da barbearia...</p>
       </div>
     `;
+    refreshIcons();
     return;
   }
 
@@ -336,7 +345,16 @@ export function renderAppStateScreen({
         </p>
         ${
           slug
-            ? ''
+            ? `<div class="flex justify-center gap-2 pt-2">
+                 <button
+                   id="btn-go-home"
+                   type="button"
+                   class="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:brightness-110"
+                 >
+                   <i data-lucide="rotate-ccw" class="h-4 w-4"></i>
+                   <span>Voltar ao início</span>
+                 </button>
+               </div>`
             : `<div class="flex justify-center gap-2 pt-2">
                  <button
                    id="btn-empty-open-auth"
@@ -370,7 +388,9 @@ export function renderTopAuthControls({
     ? `<button
          id="btn-share-link"
          type="button"
-         class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-brand/50 hover:text-white"
+         title="Link Público"
+         aria-label="Link Público"
+         class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-2.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-brand/50 hover:text-white sm:px-3"
        >
          <i data-lucide="share-2" class="h-3.5 w-3.5 text-brand"></i>
          <span class="hidden sm:inline">Link Público</span>
@@ -387,22 +407,24 @@ export function renderTopAuthControls({
         <button
           id="btn-role-owner"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 ${
+          class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition sm:px-3 ${
             role === ROLES.OWNER ? activeCls : inactiveCls
           }"
         >
           <i data-lucide="shield-check" class="h-3.5 w-3.5"></i>
-          <span>Painel do Dono</span>
+          <span class="sm:hidden">Dono</span>
+          <span class="hidden sm:inline">Painel do Dono</span>
         </button>
         <button
           id="btn-role-client"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition sm:px-3 ${
+          class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs transition sm:px-3 ${
             role === ROLES.CLIENT ? activeCls : inactiveCls
           }"
         >
           <i data-lucide="eye" class="h-3.5 w-3.5"></i>
-          <span>Página do Cliente</span>
+          <span class="sm:hidden">Cliente</span>
+          <span class="hidden sm:inline">Página do Cliente</span>
         </button>
       </div>
 
@@ -412,10 +434,11 @@ export function renderTopAuthControls({
         id="btn-owner-logout"
         type="button"
         title="${escapeHtml(sessionUser?.email || 'Sair da conta')}"
-        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300"
+        aria-label="Sair da conta"
+        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-2.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300 sm:px-3"
       >
         <i data-lucide="log-out" class="h-3.5 w-3.5"></i>
-        <span>Sair</span>
+        <span class="hidden sm:inline">Sair</span>
       </button>
     `;
     refreshIcons();
@@ -447,10 +470,11 @@ export function renderTopAuthControls({
       <button
         id="btn-owner-logout"
         type="button"
-        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300"
+        aria-label="Sair da conta"
+        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#14161b] px-2.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-rose-500/40 hover:text-rose-300 sm:px-3"
       >
         <i data-lucide="log-out" class="h-3.5 w-3.5"></i>
-        <span>Sair</span>
+        <span class="hidden sm:inline">Sair</span>
       </button>
     `;
     refreshIcons();
@@ -715,7 +739,7 @@ export function renderTabs({ role, activeTab, showProducts, waitingCount }) {
     .map((tab) => {
       const isActive = activeTab === tab.id;
       const baseCls =
-        'inline-flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-medium transition';
+        'inline-flex shrink-0 items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium transition sm:px-3.5 sm:py-2.5 sm:text-sm';
       const stateCls = isActive
         ? 'bg-brand text-zinc-950 font-semibold shadow'
         : 'text-zinc-300 hover:bg-white/5 hover:text-white';
@@ -1150,12 +1174,12 @@ export function renderQueueLists({ schedule, role, clientTickets = [], subscript
 
   container.innerHTML = `
     <div class="space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <h2 class="flex items-center gap-2 text-base font-semibold text-white">
-          <i data-lucide="armchair" class="h-4 w-4 text-emerald-400"></i>
+          <i data-lucide="armchair" class="h-4 w-4 shrink-0 text-emerald-400"></i>
           <span>Na Cadeira (Em Atendimento)</span>
         </h2>
-        <span class="rounded-full bg-white/5 px-2.5 py-0.5 text-xs font-medium text-zinc-300">
+        <span class="shrink-0 whitespace-nowrap rounded-full bg-white/5 px-2.5 py-0.5 text-xs font-medium text-zinc-300">
           ${schedule.inService.length} de ${schedule.barbersCount} ${
     schedule.barbersCount === 1 ? 'cadeira' : 'cadeiras'
   }
@@ -1165,12 +1189,12 @@ export function renderQueueLists({ schedule, role, clientTickets = [], subscript
     </div>
 
     <div class="space-y-3">
-      <div class="flex items-center justify-between">
+      <div class="flex items-center justify-between gap-2">
         <h2 class="flex items-center gap-2 text-base font-semibold text-white">
-          <i data-lucide="list-ordered" class="h-4 w-4 text-brand"></i>
+          <i data-lucide="list-ordered" class="h-4 w-4 shrink-0 text-brand"></i>
           <span>Fila de Espera (Ordem de Chegada)</span>
         </h2>
-        <span class="rounded-full bg-white/5 px-2.5 py-0.5 text-xs font-medium text-zinc-300">
+        <span class="shrink-0 whitespace-nowrap rounded-full bg-white/5 px-2.5 py-0.5 text-xs font-medium text-zinc-300">
           ${schedule.waiting.length} aguardando
         </span>
       </div>
@@ -2019,12 +2043,12 @@ export function openAuthModal({ mode = 'login', isSandbox = false } = {}) {
             <button
               id="btn-submit-auth"
               type="submit"
-              class="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <i data-lucide="${isRecover ? 'mail' : 'log-in'}" class="h-3.5 w-3.5"></i>
+              <i data-lucide="${isRecover ? 'mail' : 'log-in'}" class="h-3.5 w-3.5 shrink-0"></i>
               <span>${
                 isRecover
-                  ? 'Enviar Link de Recuperação'
+                  ? 'Enviar Link'
                   : isSignup
                   ? 'Cadastrar e Criar Página'
                   : 'Entrar no Painel'
@@ -2355,7 +2379,7 @@ export function openShareModal({ shopName, shareUrl, isAuthenticatedOwner = fals
       <p class="text-xs leading-relaxed text-zinc-300">
         Compartilhe este link com os clientes de <strong>${escapeHtml(
           shopName
-        )}</strong>. Ele abre diretamente a <strong>Página do Cliente (Somente Leitura)</strong> sem exigir login.
+        )}</strong>. Ele abre diretamente a <strong>Página Pública do Cliente (Fila ao Vivo &amp; Vitrine)</strong> sem exigir login.
       </p>
 
       <div class="flex items-center gap-2">

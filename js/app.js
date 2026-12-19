@@ -185,6 +185,19 @@ function isSandboxRequested() {
   }
 }
 
+function clearSandboxFlag() {
+  try {
+    sessionStorage.removeItem(SANDBOX_FLAG_KEY);
+  } catch {
+    // Ignore sessionStorage block
+  }
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('sandbox')) {
+    url.searchParams.delete('sandbox');
+    window.history.replaceState({}, '', url.toString());
+  }
+}
+
 function isAuthenticatedShopOwner() {
   return Boolean(
     hasLoadedShop &&
@@ -693,11 +706,22 @@ async function handlePasswordUpdateSubmit(form) {
 
 async function handleLogout() {
   if (!supabase) return;
+  const wasSandbox = Boolean(supabase.isSandbox);
   await supabase.auth.signOut();
   sessionUser = null;
   ownerPreviewingAsClient = false;
   isCustomizeFormDirty = false;
   role = ROLES.CLIENT;
+
+  const params = new URLSearchParams(window.location.search);
+  if (wasSandbox && params.get('sandbox') !== '1') {
+    clearSandboxFlag();
+    resetSupabaseClientCache();
+    await bootstrapSupabaseApp();
+    showToast('Sessão encerrada com segurança.', 'info');
+    return;
+  }
+
   const requestedSlug = extractRequestedSlug();
   await reloadCurrentShop({ slug: requestedSlug, ownerId: null, barbershopId: null, silent: true });
   showToast('Sessão encerrada com segurança.', 'info');
@@ -1220,6 +1244,35 @@ function bindEvents() {
       resetSupabaseClientCache();
       await bootstrapSupabaseApp();
       showToast('Modo Sandbox Local ativado!', 'success');
+      return;
+    }
+
+    if (target.closest('#btn-exit-sandbox')) {
+      clearSandboxFlag();
+      const url = new URL(window.location.href);
+      url.pathname = url.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
+      url.searchParams.delete('slug');
+      url.searchParams.delete('barbearia');
+      window.history.replaceState({}, '', url.toString());
+      sessionUser = null;
+      ownerPreviewingAsClient = false;
+      isCustomizeFormDirty = false;
+      role = ROLES.CLIENT;
+      resetSupabaseClientCache();
+      await bootstrapSupabaseApp();
+      showToast('Modo Sandbox encerrado.', 'info');
+      return;
+    }
+
+    if (target.closest('#btn-go-home')) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.pathname = cleanUrl.pathname.replace(/\/b\/[a-z0-9-]+\/?$/i, '/');
+      cleanUrl.searchParams.delete('slug');
+      cleanUrl.searchParams.delete('barbearia');
+      window.history.replaceState({}, '', cleanUrl.toString());
+      ownerPreviewingAsClient = false;
+      isCustomizeFormDirty = false;
+      await reloadCurrentShop({ slug: null, ownerId: sessionUser?.id || null, barbershopId: null });
       return;
     }
 
